@@ -1,0 +1,196 @@
+# Deployment tier. The chart refuses to render settings that the tier does not allow.
+#   sandbox     evaluation; peers may share nodes, no eviction protection is required
+#   team        one cluster; every peer on its own node of a dedicated node pool
+#   production  team rules plus a digest-pinned image and peers in other admin domains
+tier: sandbox
+
+# Image profile: the build-time feature set of the keeper image.
+#   core            identities, Edict policy, OCI authorities, MCP governance through Hub
+#   digital-assets  core + Bitcoin, EVM, Tron, XRP, Solana, XLM transaction authorities + ECIES
+#   payments        core + AP2 and MC VI payment authorities
+#   pki             core + X.509 certificate authority
+profile: core
+
+image:
+  repository: ghcr.io/tkeeper-org/tkeeper
+  # Defaults to "<appVersion>-<profile>".
+  tag: ""
+  # sha256 digest of the image. Required by the production tier.
+  digest: ""
+  pullPolicy: IfNotPresent
+  pullSecrets: []
+
+cluster:
+  # Short name used in resource names and labels.
+  name: tkeeper
+  # Signatures need `threshold` of the listed peers. Use 1 with a single peer for mono mode.
+  threshold: 2
+  # Every peer of the cluster, including peers installed by other releases.
+  # Peer ids start at 1 and must be consecutive.
+  peers:
+    - id: 1
+    - id: 2
+    - id: 3
+  # Example of a peer running in another cluster or cloud account:
+  #   - id: 3
+  #     internalUrl: https://keeper-3.partner.example.com:9090
+  #     # PEM certificate the remote peer published. Until it is set, local peers wait for it.
+  #     certificate: |
+  #       -----BEGIN CERTIFICATE-----
+  #       ...
+  #     # Expected base64 SHA-256 of the certificate's SPKI. Optional for local peers.
+  #     spkiSha256: ""
+  #
+  # Per-peer fields for peers installed by this release:
+  #   namespace: tkeeper-1          defaults to the release namespace
+  #   coordinator: true             false turns off session-starting endpoints
+  #   extraSans: []                 DNS names added to the peer certificate
+  #   internal:                     cross-cluster exposure of the internal API
+  #     service: { type: LoadBalancer, annotations: {}, loadBalancerSourceRanges: [] }
+  #   public:
+  #     service: { type: ClusterIP, annotations: {} }
+
+# Ids of the peers this release installs. Empty means every peer in cluster.peers.
+localPeers: []
+
+# Creates the peer namespaces that differ from the release namespace.
+createNamespaces: false
+
+seal:
+  # Each peer is sealed with its own Shamir split of `total` shares; `threshold` unseal it.
+  # Hand every share to a different custodian. Encrypt shares to custodian PGP keys at init.
+  shamir:
+    total: 3
+    threshold: 2
+
+auth:
+  jwt:
+    # Identity provider preset: auth0, entra, keycloak, cognito or custom.
+    preset: custom
+    issuer: ""
+    # HTTPS JWKS URL of the identity provider.
+    jwksUrl: ""
+    audience: tkeeper
+    refresh: 15m
+    clockSkew: 15s
+    # keycloak preset: client whose roles carry tkeeper.* permissions.
+    keycloakClient: ""
+    # cognito preset: group name prefix mapped to permissions, for example "prod:".
+    cognitoGroupPrefix: ""
+    # auth.jwt.claims block. Overrides the preset when set.
+    claims: {}
+    # PEM bundle trusted for the JWKS endpoint in addition to the system CAs.
+    caBundle: ""
+
+bootToken:
+  # Secret holding the shared peer enrollment token. Every peer of the cluster,
+  # in every cluster, must use the same token. Required when peers run in several
+  # clusters or when the chart is rendered by GitOps tooling.
+  existingSecret: ""
+  key: token
+
+oras:
+  # Registries holding Edict authorities, as host[:port]. An empty list denies all OCI pulls.
+  allowedRegistries: []
+  insecure: false
+  # registry -> { tokenOrigins: [], downloadOrigins: [] }
+  registries: {}
+  # Secret with `username` and `password` keys for registry access.
+  existingSecret: ""
+
+webauthn:
+  enabled: false
+  rpId: ""
+  rpName: TKeeper approvals
+  origins: []
+
+audit:
+  # Writes the audit log to the peer volume.
+  enabled: true
+
+authority:
+  arbitrary: false
+
+# Extra HOCON appended to every local peer's application.conf.
+extraConfig: ""
+
+publicTls:
+  # self    the peer identity certificate also serves the public API
+  # secret  a kubernetes.io/tls Secret per peer, named "<peer>-public-tls"; reloaded without restart
+  mode: self
+  refreshEvery: 1m
+
+storage:
+  className: ""
+  size: 20Gi
+  accessModes: [ReadWriteOnce]
+
+resources:
+  requests:
+    cpu: "1"
+    memory: 2Gi
+  limits:
+    cpu: "1"
+    memory: 2Gi
+
+jvm:
+  # Heap share of the memory limit. RocksDB and native crypto libraries use memory outside the heap.
+  maxRamPercentage: 50
+
+scheduling:
+  # Keeper nodes that are not patched or recycled automatically.
+  dedicatedPool:
+    enabled: false
+    nodeSelector: {}
+    # Tolerations for the pool taint, for example
+    #   - { key: tkeeper.org/dedicated, operator: Equal, value: "true", effect: NoSchedule }
+    tolerations: []
+  # Keeps peers off spot and preemptible capacity.
+  avoidSpot: true
+  # required: two local peers never share a node. preferred: best effort.
+  nodeSpread: required
+  zoneSpread: preferred
+  extraAffinity: {}
+
+disruption:
+  # PodDisruptionBudget with minAvailable 1 on each peer: node drains wait instead of evicting.
+  blockEviction: true
+  # cluster-autoscaler and Karpenter annotations that keep the node from being removed.
+  doNotDisrupt: true
+  terminationGracePeriodSeconds: 60
+
+priorityClass:
+  create: false
+  # Defaults to "<release>-tkeeper" when created.
+  name: ""
+  value: 1000000
+
+networkPolicy:
+  enabled: true
+  public:
+    # NetworkPolicy peers allowed to reach the public API. Default: every pod in the cluster.
+    from:
+      - namespaceSelector: {}
+  internal:
+    # Sources of remote peer traffic, for example [{ ipBlock: { cidr: 203.0.113.10/32 } }].
+    from: []
+  egress:
+    # Destinations for HTTPS egress (JWKS, OCI registry, Kubernetes API).
+    httpsTo:
+      - ipBlock:
+          cidr: 0.0.0.0/0
+          except: [169.254.169.254/32]
+    httpsPorts: [443, 6443]
+    # Remote peer internal endpoints, as NetworkPolicy peers.
+    remotePeers: []
+    extra: []
+
+serviceAccount:
+  annotations: {}
+
+podAnnotations: {}
+podLabels: {}
+
+preflight:
+  # helm test reads node and storage class labels to check peer placement.
+  clusterRead: true

@@ -1,0 +1,46 @@
+# One GKE cluster, each peer in its own namespace on a dedicated node pool.
+#
+# Node pool (GKE Standard), created once:
+#   gcloud container node-pools create tkeeper --cluster <cluster> --region <region> \
+#     --num-nodes 1 --node-labels tkeeper.org/pool=keeper \
+#     --node-taints tkeeper.org/dedicated=true:NoSchedule --no-enable-autoupgrade
+#   gcloud container clusters update <cluster> --region <region> \
+#     --add-maintenance-exclusion-name tkeeper --add-maintenance-exclusion-scope no_minor_or_node_upgrades \
+#     --add-maintenance-exclusion-until-end-of-support
+tier: team
+profile: core
+createNamespaces: true
+
+cluster:
+  name: acme
+  threshold: 2
+  peers:
+    - { id: 1, namespace: tkeeper-1 }
+    - { id: 2, namespace: tkeeper-2 }
+    - { id: 3, namespace: tkeeper-3 }
+
+seal:
+  shamir: { total: 3, threshold: 2 }
+
+auth:
+  jwt:
+    preset: entra
+    issuer: https://login.microsoftonline.com/<tenant-id>/v2.0
+    jwksUrl: https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys
+    audience: api://tkeeper
+
+oras:
+  allowedRegistries: [europe-docker.pkg.dev]
+
+storage:
+  className: tkeeper-retain
+
+scheduling:
+  dedicatedPool:
+    enabled: true
+    nodeSelector: { tkeeper.org/pool: keeper }
+    tolerations:
+      - { key: tkeeper.org/dedicated, operator: Equal, value: "true", effect: NoSchedule }
+
+priorityClass:
+  create: true

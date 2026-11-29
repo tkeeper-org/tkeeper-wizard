@@ -1,0 +1,129 @@
+{{- $model := include "tkeeper.model" . | fromJson -}}
+{{- $root := . -}}
+{{- $jwt := .Values.auth.jwt -}}
+{{- $claims := include "tkeeper.jwtClaims" . | fromJson -}}
+{{- range $peer := $model.local }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $peer.fullname }}-config
+  namespace: {{ $peer.namespace }}
+  labels:
+    {{- include "tkeeper.peerLabels" (dict "root" $root "peer" $peer) | nindent 4 }}
+data:
+  application.conf: |
+    # Rendered by the tkeeper chart. TLS settings and keeper.peers come from
+    # /run/tkeeper/runtime.conf, which the init container writes on every start.
+    auth {
+      type = "jwt"
+      jwt {
+        jwks-location = {{ $jwt.jwksUrl | toJson }}
+        issuer = {{ $jwt.issuer | toJson }}
+        audience = {{ $jwt.audience | toJson }}
+        refresh = {{ $jwt.refresh }}
+        clock-skew = {{ $jwt.clockSkew }}
+        {{- if $claims }}
+        claims = {{ $claims | toJson }}
+        {{- end }}
+      }
+    }
+
+    oras {
+      insecure = {{ $root.Values.oras.insecure }}
+      allowed-registries = {{ $root.Values.oras.allowedRegistries | default list | toJson }}
+      {{- if $root.Values.oras.existingSecret }}
+      username = ${?TKEEPER_ORAS_USERNAME}
+      password = ${?TKEEPER_ORAS_PASSWORD}
+      {{- end }}
+      {{- with $root.Values.oras.registries }}
+      registries {
+        {{- range $registry, $origins := . }}
+        {{ $registry | toJson }} {
+          token-origins = {{ $origins.tokenOrigins | default list | toJson }}
+          download-origins = {{ $origins.downloadOrigins | default list | toJson }}
+        }
+        {{- end }}
+      }
+      {{- end }}
+    }
+
+    keeper {
+      database { path = "/var/lib/tkeeper/db" }
+
+      audit {
+        enabled = {{ $root.Values.audit.enabled }}
+        file { directory = "/var/lib/tkeeper/audit" }
+      }
+
+      authority { arbitrary { enabled = {{ $root.Values.authority.arbitrary }} } }
+
+      webauthn {
+        enabled = {{ $root.Values.webauthn.enabled }}
+        {{- if $root.Values.webauthn.enabled }}
+        rp-id = {{ $root.Values.webauthn.rpId | toJson }}
+        rp-name = {{ $root.Values.webauthn.rpName | toJson }}
+        origins = {{ $root.Values.webauthn.origins | toJson }}
+        {{- end }}
+      }
+
+      providers {
+        selected = "shamir"
+        shamir {
+          total = {{ int $root.Values.seal.shamir.total }}
+          threshold = {{ int $root.Values.seal.shamir.threshold }}
+        }
+      }
+
+      server {
+        public { host = "0.0.0.0", port = 8080 }
+        internal { host = "0.0.0.0", port = 9090 }
+      }
+    }
+    {{- with $root.Values.extraConfig }}
+
+    {{- . | nindent 4 }}
+    {{- end }}
+  peer-init.py: |
+    {{- $root.Files.Get "files/peer-init.py" | nindent 4 }}
+  tkeeper_common.py: |
+    {{- $root.Files.Get "files/tkeeper_common.py" | nindent 4 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $peer.fullname }}-identity
+  namespace: {{ $peer.namespace }}
+  labels:
+    {{- include "tkeeper.peerLabels" (dict "root" $root "peer" $peer) | nindent 4 }}
+  annotations:
+    tkeeper.org/description: Public certificate and SPKI pin of this peer, published by its init container
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $peer.fullname }}-remote-peers
+  namespace: {{ $peer.namespace }}
+  labels:
+    {{- include "tkeeper.peerLabels" (dict "root" $root "peer" $peer) | nindent 4 }}
+data:
+  {{- range $model.remote }}
+  {{- if .certificate }}
+  {{ printf "%d.crt" (int .id) }}: |
+    {{- .certificate | nindent 4 }}
+  {{- end }}
+  {{- end }}
+{{- if $jwt.caBundle }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $peer.fullname }}-jwks-ca
+  namespace: {{ $peer.namespace }}
+  labels:
+    {{- include "tkeeper.peerLabels" (dict "root" $root "peer" $peer) | nindent 4 }}
+data:
+  ca.pem: |
+    {{- $jwt.caBundle | nindent 4 }}
+{{- end }}
+{{- end }}

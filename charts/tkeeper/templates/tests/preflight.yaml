@@ -1,0 +1,148 @@
+{{- $model := include "tkeeper.model" . | fromJson -}}
+{{- $root := . -}}
+{{- $name := printf "%s-preflight" .Values.cluster.name -}}
+{{- $peersJson := list -}}
+{{- range $model.local }}{{ $peersJson = append $peersJson (dict "id" (int .id) "namespace" .namespace "fullname" .fullname) }}{{ end -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tkeeper.commonLabels" . | nindent 4 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tkeeper.commonLabels" . | nindent 4 }}
+data:
+  preflight.py: |
+    {{- .Files.Get "files/preflight.py" | nindent 4 }}
+  tkeeper_common.py: |
+    {{- .Files.Get "files/tkeeper_common.py" | nindent 4 }}
+{{- range $model.local }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-{{ int .id }}
+  namespace: {{ .namespace }}
+  labels:
+    {{- include "tkeeper.commonLabels" $root | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    resourceNames: [{{ printf "%s-0" .fullname }}]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    resourceNames: [{{ printf "data-%s-0" .fullname }}]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ printf "%s-identity" .fullname }}]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [statefulsets]
+    resourceNames: [{{ .fullname }}]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-{{ int .id }}
+  namespace: {{ .namespace }}
+  labels:
+    {{- include "tkeeper.commonLabels" $root | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}-{{ int .id }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $root.Release.Namespace }}
+{{- end }}
+{{- if .Values.preflight.clusterRead }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-{{ $name }}
+  labels:
+    {{- include "tkeeper.commonLabels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get]
+  - apiGroups: [storage.k8s.io]
+    resources: [storageclasses]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-{{ $name }}
+  labels:
+    {{- include "tkeeper.commonLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-{{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tkeeper.commonLabels" . | nindent 4 }}
+    tkeeper.org/preflight: {{ .Values.cluster.name | quote }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  serviceAccountName: {{ $name }}
+  restartPolicy: Never
+  enableServiceLinks: false
+  {{- with .Values.image.pullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 185
+    runAsGroup: 185
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: preflight
+      image: {{ include "tkeeper.image" . }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      command: ["/usr/bin/python3", "-I", "/etc/tkeeper/preflight/preflight.py"]
+      env:
+        - { name: TIER, value: {{ .Values.tier | quote }} }
+        - { name: CLUSTER_READ, value: {{ .Values.preflight.clusterRead | quote }} }
+        - { name: PUBLIC_TLS_MODE, value: {{ .Values.publicTls.mode | quote }} }
+        - { name: PEERS_JSON, value: {{ $peersJson | toJson | quote }} }
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      resources:
+        requests: { cpu: 50m, memory: 128Mi }
+        limits: { cpu: 500m, memory: 128Mi }
+      volumeMounts:
+        - { name: scripts, mountPath: /etc/tkeeper/preflight, readOnly: true }
+  volumes:
+    - name: scripts
+      configMap: { name: {{ $name }} }

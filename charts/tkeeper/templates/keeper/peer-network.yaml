@@ -1,0 +1,80 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $model := include "tkeeper.model" . | fromJson -}}
+{{- $root := . -}}
+{{- $mono := eq (include "tkeeper.mono" .) "true" -}}
+{{- $np := .Values.networkPolicy -}}
+{{- $remotePorts := list -}}
+{{- range $model.remote -}}
+{{- $host := (urlParse .internalUrl).host -}}
+{{- $port := 443 -}}
+{{- if contains ":" $host }}{{ $port = int (last (splitList ":" $host)) }}{{ end -}}
+{{- $remotePorts = append $remotePorts $port -}}
+{{- end -}}
+{{- range $peer := $model.local }}
+{{- $others := list -}}
+{{- range $model.local -}}
+{{- if ne (int .id) (int $peer.id) -}}
+{{- $others = append $others (dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" .namespace)) "podSelector" (dict "matchLabels" (dict "app.kubernetes.io/name" "tkeeper" "tkeeper.org/cluster" $root.Values.cluster.name "tkeeper.org/peer" (toString (int .id))))) -}}
+{{- end -}}
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $peer.fullname }}
+  namespace: {{ $peer.namespace }}
+  labels:
+    {{- include "tkeeper.peerLabels" (dict "root" $root "peer" $peer) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "tkeeper.peerSelector" (dict "root" $root "peer" $peer) | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports: [{ port: 8080, protocol: TCP }]
+      from:
+        {{- with $np.public.from }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: {{ $root.Release.Namespace }} }
+          podSelector:
+            matchLabels: { tkeeper.org/preflight: {{ $root.Values.cluster.name | quote }} }
+    {{- if and (not $mono) (or $others $np.internal.from) }}
+    - ports: [{ port: 9090, protocol: TCP }]
+      from:
+        {{- with $others }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- with $np.internal.from }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    {{- end }}
+  egress:
+    - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+    {{- if $others }}
+    - ports: [{ port: 9090, protocol: TCP }]
+      to:
+        {{- toYaml $others | nindent 8 }}
+    {{- end }}
+    {{- if and $remotePorts $np.egress.remotePeers }}
+    - ports:
+        {{- range uniq $remotePorts }}
+        - { port: {{ . }}, protocol: TCP }
+        {{- end }}
+      to:
+        {{- toYaml $np.egress.remotePeers | nindent 8 }}
+    {{- end }}
+    {{- with $np.egress.httpsTo }}
+    - ports:
+        {{- range $np.egress.httpsPorts }}
+        - { port: {{ . }}, protocol: TCP }
+        {{- end }}
+      to:
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+    {{- with $np.egress.extra }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- end }}

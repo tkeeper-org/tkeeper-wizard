@@ -1,0 +1,104 @@
+{{- $model := include "tkeeper.model" . | fromJson -}}
+{{- $total := len .Values.cluster.peers -}}
+{{- $threshold := int .Values.cluster.threshold -}}
+{{- $tier := .Values.tier -}}
+
+{{- if not (has $tier (list "sandbox" "team" "production")) -}}
+{{- fail (printf "tier must be sandbox, team or production, got %q" $tier) -}}
+{{- end -}}
+{{- if not (has .Values.profile (list "core" "digital-assets" "payments" "pki")) -}}
+{{- fail (printf "profile must be core, digital-assets, payments or pki, got %q" .Values.profile) -}}
+{{- end -}}
+{{- if not (regexMatch "^[a-z]([-a-z0-9]{0,38}[a-z0-9])?$" .Values.cluster.name) -}}
+{{- fail "cluster.name must be a DNS label of at most 40 characters" -}}
+{{- end -}}
+
+{{- if or (lt $total 1) (gt $total 255) -}}
+{{- fail "cluster.peers must list between 1 and 255 peers" -}}
+{{- end -}}
+{{- range $index, $peer := .Values.cluster.peers -}}
+{{- if ne (int $peer.id) (add $index 1) -}}
+{{- fail (printf "cluster.peers[%d].id must be %d: peer ids start at 1 and are consecutive" $index (add $index 1)) -}}
+{{- end -}}
+{{- end -}}
+{{- if or (lt $threshold 1) (gt $threshold $total) -}}
+{{- fail (printf "cluster.threshold must be between 1 and %d" $total) -}}
+{{- end -}}
+{{- if and (eq $threshold 1) (gt $total 1) -}}
+{{- fail "cluster.threshold 1 is mono mode and needs exactly one peer" -}}
+{{- end -}}
+{{- if and (eq $total 1) (ne $tier "sandbox") -}}
+{{- fail (printf "tier %s needs a threshold cluster; a single peer is allowed only in the sandbox tier" $tier) -}}
+{{- end -}}
+
+{{- range .Values.localPeers -}}
+{{- if or (lt (int .) 1) (gt (int .) $total) -}}
+{{- fail (printf "localPeers contains %v, which is not a peer id in cluster.peers" .) -}}
+{{- end -}}
+{{- end -}}
+{{- range $model.remote -}}
+{{- if not (hasPrefix "https://" .internalUrl) -}}
+{{- fail (printf "cluster.peers[%d] is installed elsewhere and needs an https internalUrl" (sub (int .id) 1)) -}}
+{{- end -}}
+{{- end -}}
+
+{{- $shamir := .Values.seal.shamir -}}
+{{- if or (lt (int $shamir.threshold) 1) (gt (int $shamir.threshold) (int $shamir.total)) (gt (int $shamir.total) 255) -}}
+{{- fail "seal.shamir needs 1 <= threshold <= total <= 255" -}}
+{{- end -}}
+{{- if and (ne $tier "sandbox") (lt (int $shamir.threshold) 2) -}}
+{{- fail (printf "tier %s needs seal.shamir.threshold of at least 2: one custodian must not unseal a peer alone" $tier) -}}
+{{- end -}}
+
+{{- $jwt := .Values.auth.jwt -}}
+{{- if or (empty $jwt.issuer) (empty $jwt.jwksUrl) (empty $jwt.audience) -}}
+{{- fail "auth.jwt.issuer, auth.jwt.jwksUrl and auth.jwt.audience are required" -}}
+{{- end -}}
+{{- if not (hasPrefix "https://" $jwt.jwksUrl) -}}
+{{- fail "auth.jwt.jwksUrl must use https" -}}
+{{- end -}}
+{{- if not (has $jwt.preset (list "auth0" "entra" "keycloak" "cognito" "custom")) -}}
+{{- fail "auth.jwt.preset must be auth0, entra, keycloak, cognito or custom" -}}
+{{- end -}}
+{{- if and (eq $jwt.preset "keycloak") (empty $jwt.claims) (empty $jwt.keycloakClient) -}}
+{{- fail "auth.jwt.keycloakClient is required by the keycloak preset" -}}
+{{- end -}}
+{{- if and .Values.webauthn.enabled (or (empty .Values.webauthn.rpId) (empty .Values.webauthn.origins)) -}}
+{{- fail "webauthn.rpId and webauthn.origins are required when webauthn is enabled" -}}
+{{- end -}}
+{{- if not (has .Values.publicTls.mode (list "self" "secret")) -}}
+{{- fail "publicTls.mode must be self or secret" -}}
+{{- end -}}
+
+{{- if ne $tier "sandbox" -}}
+{{- if not .Values.scheduling.dedicatedPool.enabled -}}
+{{- fail (printf "tier %s needs scheduling.dedicatedPool: a node pool without automatic upgrades, so peers are not restarted and left sealed" $tier) -}}
+{{- end -}}
+{{- if empty .Values.scheduling.dedicatedPool.nodeSelector -}}
+{{- fail "scheduling.dedicatedPool.nodeSelector must select the keeper node pool" -}}
+{{- end -}}
+{{- if ne .Values.scheduling.nodeSpread "required" -}}
+{{- fail (printf "tier %s needs scheduling.nodeSpread=required: one node failure must not take several peers" $tier) -}}
+{{- end -}}
+{{- if not .Values.scheduling.avoidSpot -}}
+{{- fail (printf "tier %s needs scheduling.avoidSpot: spot capacity is reclaimed without notice" $tier) -}}
+{{- end -}}
+{{- if not (and .Values.disruption.blockEviction .Values.disruption.doNotDisrupt) -}}
+{{- fail (printf "tier %s needs disruption.blockEviction and disruption.doNotDisrupt" $tier) -}}
+{{- end -}}
+{{- if not .Values.networkPolicy.enabled -}}
+{{- fail (printf "tier %s needs networkPolicy.enabled" $tier) -}}
+{{- end -}}
+{{- end -}}
+
+{{- if eq $tier "production" -}}
+{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" .Values.image.digest) -}}
+{{- fail "tier production needs image.digest (sha256:...): a tag can be moved by anyone who can push to the registry" -}}
+{{- end -}}
+{{- if empty .Values.bootToken.existingSecret -}}
+{{- fail "tier production needs bootToken.existingSecret holding the token shared by every peer" -}}
+{{- end -}}
+{{- if ge (len $model.local) $threshold -}}
+{{- fail (printf "tier production: this release installs %d peers, enough to reach threshold %d inside one admin domain. Install at most %d peers here and the rest in other clusters or accounts" (len $model.local) $threshold (sub $threshold 1)) -}}
+{{- end -}}
+{{- end -}}

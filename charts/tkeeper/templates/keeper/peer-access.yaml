@@ -1,0 +1,145 @@
+{{- $model := include "tkeeper.model" . | fromJson -}}
+{{- $root := . -}}
+{{- $namespaces := list -}}
+{{- range $model.local }}{{ $namespaces = append $namespaces .namespace }}{{ end -}}
+{{- $namespaces = uniq $namespaces -}}
+
+{{- if .Values.createNamespaces }}
+{{- range $namespaces }}
+{{- if ne . $root.Release.Namespace }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ . }}
+  labels:
+    {{- include "tkeeper.commonLabels" $root | nindent 4 }}
+    pod-security.kubernetes.io/enforce: restricted
+  annotations:
+    helm.sh/resource-policy: keep
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- if not .Values.bootToken.existingSecret }}
+{{- /* One generated token shared by every local peer. Reused from the first peer namespace on upgrade. */}}
+{{- $name := include "tkeeper.bootSecretName" . -}}
+{{- $existing := lookup "v1" "Secret" (first $namespaces) $name -}}
+{{- $token := "" -}}
+{{- if and $existing $existing.data (hasKey $existing.data "token") -}}
+{{- $token = index $existing.data "token" | b64dec -}}
+{{- else -}}
+{{- $token = randAlphaNum 48 -}}
+{{- end -}}
+{{- range $namespaces }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  namespace: {{ . }}
+  labels:
+    {{- include "tkeeper.commonLabels" $root | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+type: Opaque
+data:
+  token: {{ $token | b64enc | quote }}
+{{- end }}
+{{- end }}
+
+{{- range $peer := $model.local }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $peer.fullname }}
+  namespace: {{ $peer.namespace }}
+  labels:
+    {{- include "tkeeper.peerLabels" (dict "root" $root "peer" $peer) | nindent 4 }}
+  {{- with $root.Values.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+automountServiceAccountToken: false
+---
+# The peer may update only its own identity ConfigMap.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $peer.fullname }}-identity-publisher
+  namespace: {{ $peer.namespace }}
+  labels:
+    {{- include "tkeeper.peerLabels" (dict "root" $root "peer" $peer) | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ printf "%s-identity" $peer.fullname }}]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $peer.fullname }}-identity-publisher
+  namespace: {{ $peer.namespace }}
+  labels:
+    {{- include "tkeeper.peerLabels" (dict "root" $root "peer" $peer) | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $peer.fullname }}-identity-publisher
+subjects:
+  - kind: ServiceAccount
+    name: {{ $peer.fullname }}
+    namespace: {{ $peer.namespace }}
+{{- if gt (len $model.local) 1 }}
+---
+# Other local peers may read this peer's public certificate.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $peer.fullname }}-identity-reader
+  namespace: {{ $peer.namespace }}
+  labels:
+    {{- include "tkeeper.peerLabels" (dict "root" $root "peer" $peer) | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ printf "%s-identity" $peer.fullname }}]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $peer.fullname }}-identity-reader
+  namespace: {{ $peer.namespace }}
+  labels:
+    {{- include "tkeeper.peerLabels" (dict "root" $root "peer" $peer) | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $peer.fullname }}-identity-reader
+subjects:
+  {{- range $model.local }}
+  {{- if ne (int .id) (int $peer.id) }}
+  - kind: ServiceAccount
+    name: {{ .fullname }}
+    namespace: {{ .namespace }}
+  {{- end }}
+  {{- end }}
+{{- end }}
+{{- end }}
+
+{{- if .Values.priorityClass.create }}
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: {{ include "tkeeper.priorityClassName" . }}
+  labels:
+    {{- include "tkeeper.commonLabels" . | nindent 4 }}
+value: {{ int .Values.priorityClass.value }}
+globalDefault: false
+preemptionPolicy: PreemptLowerPriority
+description: TKeeper peers. Keeps sealed-on-restart peers from being preempted by other workloads.
+{{- end }}

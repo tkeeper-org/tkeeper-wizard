@@ -1,0 +1,40 @@
+{{- $model := include "tkeeper.model" . | fromJson -}}
+TKeeper cluster "{{ .Values.cluster.name }}": tier {{ .Values.tier }}, profile {{ .Values.profile }}, {{ .Values.cluster.threshold }}-of-{{ len .Values.cluster.peers }}.
+Image: {{ include "tkeeper.image" . }}
+
+Peers installed by this release:
+{{- range $model.local }}
+  peer {{ int .id }}  {{ .namespace }}/{{ .fullname }}-0  public https://{{ .publicHost }}:8080
+{{- end }}
+{{- with $model.remote }}
+Peers installed elsewhere:
+{{- range . }}
+  peer {{ int .id }}  {{ .internalUrl }}{{ if not .certificate }}  (certificate not set: local peers wait for it){{ end }}
+{{- end }}
+{{- end }}
+
+1. Check placement and reachability:
+
+     helm test {{ .Release.Name }} -n {{ .Release.Namespace }} --logs
+
+   The output lists each peer's SPKI pin. Record the pins as cluster.peers[].spkiSha256
+   in the cluster manifest. A peer whose key changes then refuses to start.
+
+2. Give other clusters this cluster's certificates:
+{{- range $model.local }}
+
+     kubectl get configmap {{ .fullname }}-identity -n {{ .namespace }} -o jsonpath='{.data.tls\.crt}'
+{{- end }}
+
+3. Initialize each peer once. Encrypt its {{ .Values.seal.shamir.total }} unseal shares to the custodians' PGP keys:
+
+     POST /v1/keeper/system/init
+     { "peerId": <id>, "threshold": {{ .Values.cluster.threshold }}, "total": {{ len .Values.cluster.peers }}, "pgp": [<{{ .Values.seal.shamir.total }} public keys>] }
+
+   Any {{ .Values.seal.shamir.threshold }} custodians unseal a peer with POST /v1/keeper/system/unseal.
+
+Restarts: peers use updateStrategy OnDelete and come back sealed. `helm upgrade` changes nothing
+in running peers. Apply an upgrade one peer at a time: delete the pod, then unseal it.
+{{- if .Values.disruption.blockEviction }}
+Node drains wait on each unsealed peer (PodDisruptionBudget minAvailable 1).
+{{- end }}
