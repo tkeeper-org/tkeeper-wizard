@@ -91,10 +91,12 @@ trust:
 auth:
   # Identity providers whose access tokens keepers and Hub accept, rendered into both so they
   # cannot drift. Every keeper of a cluster needs the same list in the same order, so in setup
-  # federation both organizations use one list. The first issuer may go without a subjectPrefix and a
-  # limit. Every later one is for agents, services or the other organization: it needs a subjectPrefix
-  # and a permission limit. With keycloak.enabled the bundled Keycloak comes first, or takes the
-  # place of an entry with `bundled: true`.
+  # federation both organizations list the same issuers and subject prefixes. The first issuer may go
+  # without a subjectPrefix and a limit. Every later one is for agents, services or the other
+  # organization: it needs a subjectPrefix and a permission limit. In setup federation each
+  # organization limits the other's issuer on its own keepers, and only its own Hub's issuer goes
+  # without a limit. With keycloak.enabled the bundled Keycloak comes first, or takes the place of an
+  # entry with `bundled: true`.
   issuers: []
   #  - issuer: https://login.microsoftonline.com/<tenant-id>/v2.0
   #    # auth0, entra, keycloak, cognito or custom: how permissions are read from the token.
@@ -107,7 +109,8 @@ auth:
   #    # Prepended to `sub`. Required for every issuer after the first.
   #    subjectPrefix: ""
   #    # Ceiling on the permissions this issuer's tokens can grant, such as
-  #    # [tkeeper.key.agent-*.sign]. Required for every issuer after the first.
+  #    # [tkeeper.key.agent-*.sign]. Required for every issuer after the first, and in setup
+  #    # federation for the other organization's issuer.
   #    limit: []
   #    # Claims that must equal these values, for example { token_use: access }.
   #    requiredClaims: {}

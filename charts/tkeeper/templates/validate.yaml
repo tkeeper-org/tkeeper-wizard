@@ -137,9 +137,13 @@
 {{- if not (regexMatch "^[^\\s]{1,128}$" .subjectPrefix) -}}
 {{- fail (printf "%s needs a subjectPrefix of 1 to 128 characters without spaces: subjects from different issuers must not collide" $where) -}}
 {{- end -}}
-{{- if empty .limit -}}
-{{- fail (printf "%s needs a permission limit: every issuer after the first may grant only what its limit allows" $where) -}}
 {{- end -}}
+{{- if eq $.Values.setup "federation" -}}
+{{- if and (not .hub) (empty .limit) -}}
+{{- fail (printf "%s needs a permission limit: in setup federation only the issuer of this organization's Hub may go without one" $where) -}}
+{{- end -}}
+{{- else if and (not .first) (empty .limit) -}}
+{{- fail (printf "%s needs a permission limit: every issuer after the first may grant only what its limit allows" $where) -}}
 {{- end -}}
 {{- range .limit -}}
 {{- if not (regexMatch "^-?tkeeper\\." .) -}}

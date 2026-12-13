@@ -68,7 +68,7 @@ On your own servers, give MetalLB or kube-vip addresses from the company network
 
 ### Your own identity provider
 
-List it in `auth.issuers`. Register `auth.hubClientId` as a public Authorization Code client with PKCE S256. Allow the Hub origin, the callbacks `/auth/callback` and `/auth/popup`, and the logout redirect `/auth/signed-out`. The issuer and audience must match the access tokens. Every issuer after the first needs its own `subjectPrefix` and a permission `limit`. The [cluster example](../charts/tkeeper/examples/cluster-gke.yaml) combines Entra ID for people and Auth0 for agents.
+List it in `auth.issuers`. Register `auth.hubClientId` as a public Authorization Code client with PKCE S256. Allow the Hub origin, the callbacks `/auth/callback` and `/auth/popup`, and the logout redirect `/auth/signed-out`. The issuer and audience must match the access tokens. Every issuer after the first needs its own `subjectPrefix` and a permission `limit`. In setup federation the other organization's issuer needs a `limit` too, even when it comes first. The [cluster example](../charts/tkeeper/examples/cluster-gke.yaml) combines Entra ID for people and Auth0 for agents.
 
 ### Bundled Keycloak
 
@@ -109,12 +109,13 @@ If a peer that was initialized before comes up without its database, stop: that 
 
 ## Federation
 
-Two organizations, A and B, each run one release with two peers in their own cluster: `party: a` installs peers 1 and 2, `party: b` installs peers 3 and 4. Signing needs three of the four, so neither organization signs alone. Both use the same edition, peer list, seal settings, issuer list (same order), permission limits and allowed registries. Each sets its own `party`, `auth.hubIssuer` and Hub hosts.
+Two organizations, A and B, each run one release with two peers in their own cluster: `party: a` installs peers 1 and 2, `party: b` installs peers 3 and 4. Signing needs three of the four, so neither organization signs alone. Both use the same edition, peer list, seal settings, issuers (same order and subject prefixes) and allowed registries. Each sets its own `party`, `auth.hubIssuer` and Hub hosts, and a `limit` on the other organization's issuer: its keepers check every request with their own limits. In the examples, A's people create keys and sign but cannot initialize, unseal or destroy anything on B's keepers, and B's people only read public keys and verify on A's. Widen or narrow these limits to fit how the organizations split the work.
 
 1. Agree on a boot token (Secret key `token`) and registry credentials (`username`, `password`) over a secure channel. Both organizations create both Secrets in their namespace.
 2. Connect the organizations over private networking. Allow port 9090 between peers and port 8080 from the other organization's Hub, in both the load balancers and the NetworkPolicies. Put routable DNS names in `extraSans`, `internalUrl` and `publicUrl`.
 3. Both organizations install. Each peer publishes its certificate and waits for the others. Export it with the commands in the install notes and confirm every fingerprint with the other organization over a separate channel.
-4. Fill in each remote peer's `certificate` and `spkiSha256`, upgrade both releases, then run `helm test` and initialize.
+4. Fill in each remote peer's `certificate` and `spkiSha256`, upgrade both releases, then run `helm test`.
+5. Each organization initializes its own two peers in its own Hub with its own custodians. Then create a key and make a test signature.
 
 ## Maintenance
 

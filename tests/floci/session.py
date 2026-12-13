@@ -46,7 +46,8 @@ def call(url, token=None, body=None, form=None):
 def refused(url, token, body):
     """HTTP status of a request expected to fail."""
     req = urllib.request.Request(url, json.dumps(body).encode(), {
-        "Accept": "application/json", "Content-Type": "application/json", "Authorization": "Bearer " + token})
+        "Accept": "application/json", "Content-Type": "application/json", "Authorization": "Bearer " + token,
+        "Idempotency-Key": uuid.uuid4().hex})
     try:
         with urllib.request.urlopen(req, context=context, timeout=90):
             return 200
@@ -99,15 +100,23 @@ def wait_ready(hub):
     sys.exit("Hub did not report all initialized peers ready")
 
 
+SIGN = {"type": "arbitrary", "artifact": {"scheme": "ECDSA", "hash": "SHA256", "data64": "aGVsbG8="}}
+KEY = {"keyId": "wizard-test", "algorithm": "SECP256K1", "authorities": ["arbitrary"]}
+
+
 def sign_and_verify(hub):
     wait_ready(hub)
-    artifact = {"scheme": "ECDSA", "hash": "SHA256", "data64": "aGVsbG8="}
-    command = {"type": "arbitrary", "artifact": artifact}
-    result = hub("signatures", {"keyId": "wizard-test", "command": dict(command, authorityId="arbitrary")})
-    verified = hub("signatures/verify", {"keyId": "wizard-test", "command": command,
+    result = hub("signatures", {"keyId": "wizard-test", "command": dict(SIGN, authorityId="arbitrary")})
+    verified = hub("signatures/verify", {"keyId": "wizard-test", "command": SIGN,
                                          "signature64": result["signature64"]})
     if not verified["valid"]:
         sys.exit("Keeper signature did not verify")
+
+
+def expect_denied(token, path, body, what):
+    status = refused(HUB + "/v1/" + path, token, body)
+    if status != 403:
+        sys.exit(f"Keepers let {what}: HTTP {status}")
 
 
 def exercise():
@@ -120,27 +129,45 @@ def exercise():
     peers = list_peers(hub)
     if len(peers) != params["count"]:
         sys.exit("Hub returned the wrong number of peers")
-    if "pgp" in params:
-        shares = [hub(f"system/initialize?peerId=demo-{i}", {"pgp": params["pgp"]})["shares64"]
-                  for i in range(1, len(peers) + 1)]
-        wait_ready(hub)
-        hub("keys", {"keyId": "wizard-test", "algorithm": "SECP256K1", "authorities": ["arbitrary"]})
-        sign_and_verify(hub)
-        return {"credentials": credentials, "shares": shares}
+    result = {"credentials": credentials}
 
-    if params.get("limited"):
-        status = refused(HUB + "/v1/keys", token, {"keyId": "wizard-denied", "algorithm": "SECP256K1",
-                                                    "authorities": ["arbitrary"]})
-        if status != 403:
-            sys.exit(f"Keepers let a limited issuer create a key: HTTP {status}")
+    for peer in params.get("refuseInit", []):
+        expect_denied(token, f"system/initialize?peerId=demo-{peer}", {"pgp": params["pgp"]},
+                      f"another organization initialize demo-{peer}")
+    for peer, shares in params.get("refuseUnseal", {}).items():
+        expect_denied(token, f"system/unseal?peerId=demo-{peer}", {"payload64": shares[0]},
+                      f"another organization unseal demo-{peer}")
+
+    if "pgp" in params:
+        ids = params.get("initialize", range(1, len(peers) + 1))
+        result["shares"] = {str(i): hub(f"system/initialize?peerId=demo-{i}", {"pgp": params["pgp"]})["shares64"]
+                            for i in ids}
+        if "initialize" in params:
+            return result
+        wait_ready(hub)
+        hub("keys", KEY)
+        sign_and_verify(hub)
+        return result
 
     for peer, shares in params.get("unseal", {}).items():
         for progress, share in enumerate(shares, 1):
-            result = hub(f"system/unseal?peerId=demo-{peer}", {"payload64": share})
-            if result["ready"] != (progress == 2):
+            unsealed = hub(f"system/unseal?peerId=demo-{peer}", {"payload64": share})
+            if unsealed["ready"] != (progress == 2):
                 sys.exit("Keeper did not enforce 2-of-3 unseal")
+
+    if params.get("sign") is False:
+        return result
+    if params.get("createKey"):
+        wait_ready(hub)
+        hub("keys", KEY)
+    if params.get("limited"):
+        wait_ready(hub)
+        expect_denied(token, "keys", dict(KEY, keyId="wizard-denied"), "a limited issuer create a key")
+        expect_denied(token, "signatures", {"keyId": "wizard-test", "command": dict(SIGN, authorityId="arbitrary")},
+                      "a limited issuer start a signature")
+        return result
     sign_and_verify(hub)
-    return {"credentials": credentials}
+    return result
 
 
 print(json.dumps(exercise()))

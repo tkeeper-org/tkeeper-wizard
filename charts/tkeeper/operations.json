@@ -310,7 +310,7 @@
   "verification": {
     "evaluation": "Floci EKS (ai), GKE (digital-assets, one namespace per peer), AKS (agentic-finance) and OKE (pki, solo) with evaluation true",
     "hardened": "Floci EKS with evaluation false: tainted keeper pool, one peer per node and zone, public Hub and Keycloak hosts, Gateway API routes",
-    "federation": "Floci AKS: organizations a and b in separate namespaces, one release, Keycloak, Hub and two peers each, NetworkPolicy between them. Each signs 3 of 4 through its own Hub; keepers cap b's issuer by its limit",
+    "federation": "Floci AKS: organizations a and b in separate namespaces, one release, Keycloak, Hub and two peers each, NetworkPolicy between them. Each initializes only its own peers through its own Hub; a's Hub creates a key and signs 3 of 4, a cannot unseal b's peer, and a's keepers refuse b's Hub keys and signatures",
     "self-managed": "Plain k3s with three joined machines labelled, zoned and tainted by the keeper-nodes commands, storage from the storage manifest, Envoy Gateway in front of Hub and Keycloak",
     "pools": "aws 2.43, gcloud 595 and oci 3.98 ran the commands against Floci, which then held the pool: three on-demand machines in three zones with the keeper label and taint. Floci OKE does not keep node labels, so OKE is checked for size and placement",
     "pools-parse": "az 2.94 parsed the command and stopped only at sign-in: Floci gives az no route to Azure Resource Manager",

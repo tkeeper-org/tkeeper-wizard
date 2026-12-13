@@ -126,6 +126,17 @@ class ChartTest(unittest.TestCase):
                     self.assertIn(values["networkPolicy"]["egress"]["remotePeers"], [r.get("to") for r in rules])
         self.assertEqual(clusters, [(3, [1, 2, 3, 4])] * 2)
 
+    def test_federated_organizations_limit_each_other(self):
+        for party, partner in (("a", 1), ("b", 0)):
+            with self.subTest(party=party):
+                auth = yaml.safe_load((EXAMPLES / f"federation-{party}.yaml").read_text())["auth"]
+                self.assertNotIn("limit", auth["issuers"][1 - partner])
+                self.assertTrue(auth["issuers"][partner]["limit"])
+                del auth["issuers"][partner]["limit"]
+                result = render(f"federation-{party}", auth=auth)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("only the issuer of this organization's Hub may go without one", result.stderr)
+
     def test_setups_fix_quorum_and_peers(self):
         for setup, threshold, peers, extra in (
                 ("solo", 1, 1, {}), ("cluster", 2, 3, {}),

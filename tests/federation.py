@@ -1,8 +1,9 @@
 """Organizations a and b of one federation, each with its own release, Keycloak, Hub and two peers.
 
-Every keeper accepts both Keycloaks; b's tokens carry a subject prefix and a permission limit. The
-organizations exchange peer certificates the way the install notes describe, then sign 3 of 4 through
-both Hubs, each signing in with its own identity provider.
+Every keeper accepts both Keycloaks; b's tokens carry a subject prefix, and each organization's keepers cap
+the other's issuer. The organizations exchange peer certificates the way the install notes describe, each
+initializes only its own peers through its own Hub, a's Hub creates a key and signs 3 of 4, and b's Hub is
+refused keys and signatures.
 """
 
 import json
@@ -12,13 +13,15 @@ import tempfile
 from pathlib import Path
 
 from edge import prerequisite, run_steps
-from maintenance import configmap, hub_session, initialize, secret, wait_for
+from maintenance import configmap, hub_session, initialize, wait_for
 
 
 PARTIES = {"a": (1, 2), "b": (3, 4)}
 PEERS = 4
 SSO = {name: f"https://demo-keycloak.party-{name}.svc:8443" for name in PARTIES}
-LIMIT = ["tkeeper.system.unseal", "tkeeper.key.*.public", "tkeeper.key.*.sign", "tkeeper.key.*.verify"]
+# On each organization's keepers, the cap on the other organization's issuer.
+PARTNER_LIMIT = {"a": ["tkeeper.key.*.public", "tkeeper.key.*.verify"],
+                 "b": ["tkeeper.dkg.*", "tkeeper.key.*.public", "tkeeper.key.*.sign", "tkeeper.key.*.verify"]}
 SHARED = prerequisite("federation-secrets")["values"]
 EXPOSED = {"type": "LoadBalancer", "loadBalancerSourceRanges": ["10.0.0.0/8"]}
 # k3s serves every LoadBalancer port from the one node, so only peer 1 is exposed.
@@ -37,10 +40,12 @@ def namespaces(values):
 
 
 def issuers(name):
-    """One list, same order in both organizations: a's Keycloak first, then b's with a prefix and a limit."""
+    """Same issuers and order in both organizations: a's Keycloak first, then b's with a prefix. Each caps the other."""
     entries = []
     for issuer in PARTIES:
-        bounds = {"subjectPrefix": "b:", "limit": LIMIT} if issuer == "b" else {}
+        bounds = {"subjectPrefix": "b:"} if issuer == "b" else {}
+        if issuer != name:
+            bounds["limit"] = PARTNER_LIMIT[name]
         if issuer == name:
             entries.append({"bundled": True, **bounds})
         else:
@@ -172,18 +177,25 @@ def deploy_federation(kubectl, kubeconfig, chart, base_values, run_with_diagnost
         print("Peers accepted the exchanged certificates and both organizations passed helm test", flush=True)
 
         trust = {name: configmap(scoped(name), "demo-internal-trust")["ca.pem"] for name in PARTIES}
-        credentials, shares = initialize(scoped("a"), PEERS, sso=SSO["a"], trust=trust["a"])
-        print("Organization a's Hub initialized all four peers and signed", flush=True)
-        b = hub_session(scoped("b"), trust=trust["b"], sso=SSO["b"], count=PEERS, limited=True,
-                        admin=secret(scoped("b"), "demo-keycloak-admin", "password"))["credentials"]
-        print("A machine of organization b signed through b's Hub with b's Keycloak; the keepers refused it a new key",
+        initialize(scoped("a"), PEERS, sso=SSO["a"], trust=trust["a"], peers=(), refuse=PARTIES["b"])
+        b, shares = initialize(scoped("b"), PEERS, sso=SSO["b"], trust=trust["b"], peers=PARTIES["b"],
+                               refuse=PARTIES["a"])
+        credentials, _ = initialize(scoped("a"), PEERS, sso=SSO["a"], trust=trust["a"], peers=PARTIES["a"])
+        print("Each organization initialized only its own peers through its own Hub; keepers refused the other's",
               flush=True)
+        hub_session(scoped("a"), trust=trust["a"], sso=SSO["a"], count=PEERS, credentials=credentials,
+                    createKey=True)
+        print("Organization a's Hub created a key on all four peers and signed 3 of 4", flush=True)
+        hub_session(scoped("b"), trust=trust["b"], sso=SSO["b"], count=PEERS, credentials=b, limited=True)
+        print("Keepers of organization a refused b's Hub a new key and a signature", flush=True)
 
         replace_peer(3)
+        hub_session(scoped("a"), trust=trust["a"], sso=SSO["a"], count=PEERS, credentials=credentials,
+                    refuseUnseal={"3": shares["3"]}, sign=False)
         hub_session(scoped("b"), trust=trust["b"], sso=SSO["b"], count=PEERS, credentials=b,
-                    unseal={"3": shares["3"]})
+                    unseal={"3": shares["3"]}, limited=True)
         hub_session(scoped("a"), trust=trust["a"], sso=SSO["a"], count=PEERS, credentials=credentials)
-        print("Organization b unsealed its restarted peer through its own Hub and organization a signed with it",
+        print("Organization b unsealed its restarted peer through its own Hub, a could not, and a signed with it",
               flush=True)
 
     run_with_diagnostics(flow, [(party(owner(peer)), f"demo-{peer}") for peer in range(1, PEERS + 1)])

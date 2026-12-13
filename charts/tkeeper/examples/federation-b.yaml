@@ -1,6 +1,7 @@
 # Federation setup, 3 of 4 nodes: organizations A and B each run two peers and their own Hub,
-# so neither signs alone. Both files share the peer list and the issuer list; party, the Hub hosts
-# and auth.hubIssuer differ. A signs in with the bundled Keycloak, B with Entra ID.
+# so neither signs alone. Both files share the peer list and the issuers; party, the Hub hosts,
+# auth.hubIssuer and the limit on the other organization differ. A signs in with the bundled
+# Keycloak, B with Entra ID.
 # Shared out of band before install, the same in both organizations' namespaces:
 #   Secret tkeeper-boot      key token                 peer enrollment token
 #   Secret tkeeper-registry  keys username, password   read access to both authority registries
@@ -41,8 +42,8 @@ cluster:
 bootToken:
   existingSecret: tkeeper-boot
 
-# Same list, same order in both organizations. B's users are capped by its limit on every keeper:
-# its custodians unseal, its people and agents sign.
+# Same issuers, order and prefixes in both organizations. On B's keepers A may create keys and sign,
+# but cannot initialize, unseal, seal or destroy them.
 auth:
   issuers:
     - issuer: https://sso.a.acme.example/realms/tkeeper
@@ -50,12 +51,12 @@ auth:
       keycloakClient: tkeeper
       jwksUrl: https://sso.a.acme.example/realms/tkeeper/protocol/openid-connect/certs
       audience: tkeeper
+      limit: [tkeeper.dkg.*, tkeeper.key.*.public, tkeeper.key.*.sign, tkeeper.key.*.verify]
     - issuer: https://login.microsoftonline.com/<tenant-b>/v2.0
       preset: entra
       jwksUrl: https://login.microsoftonline.com/<tenant-b>/discovery/v2.0/keys
       audience: api://tkeeper
       subjectPrefix: "b:"
-      limit: [tkeeper.system.unseal, tkeeper.key.*.public, tkeeper.key.*.sign]
   hubIssuer: https://login.microsoftonline.com/<tenant-b>/v2.0
 hub:
   host: hub.b.acme.example

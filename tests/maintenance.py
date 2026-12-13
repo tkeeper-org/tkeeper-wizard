@@ -52,17 +52,22 @@ def hub_session(kubectl, **args):
     return json.loads(process.stdout)
 
 
-def initialize(kubectl, count, sso=None, trust=None):
-    """Initializes every peer through Hub, creates a key and signs. Returns the credentials and, per peer id,
+def initialize(kubectl, count, sso=None, trust=None, peers=None, refuse=()):
+    """Initializes peers through Hub: every peer, then creates a key and signs; or only `peers`, after checking
+    that keepers refuse this Hub's caller for the `refuse` peers. Returns the credentials and, per peer id,
     the two decrypted shares a custodian quorum would bring to unseal it."""
     extra = {"sso": sso} if sso else {}
+    if peers is not None:
+        extra["initialize"] = list(peers)
+    if refuse:
+        extra["refuseInit"] = list(refuse)
     trust = trust or configmap(kubectl, "demo-internal-trust")["ca.pem"]
     with tempfile.TemporaryDirectory(dir="/tmp") as home:
         gpg, keys = custodians(home)
         response = hub_session(kubectl, trust=trust, count=count, pgp=keys,
                                admin=secret(kubectl, "demo-keycloak-admin", "password"), **extra)
         shares = {str(peer): [subprocess.check_output([*gpg, "--decrypt"], input=base64.b64decode(share)).decode().strip()
-                              for share in encrypted[:2]] for peer, encrypted in enumerate(response["shares"], 1)}
+                              for share in encrypted[:2]] for peer, encrypted in response["shares"].items()}
     return response["credentials"], shares
 
 
