@@ -10,12 +10,15 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from edge import prerequisite, run_steps
 from maintenance import configmap, hub_session, initialize, wait_for
 
 
 PARTIES = (1, 2, 3)
 ISSUER = "https://sso.party-1.test/realms/tkeeper"
 SSO = "https://demo-keycloak.party-1.svc:8443"
+SHARED = prerequisite("federation-secrets")["values"]
+EXPOSED = {"type": "LoadBalancer", "loadBalancerSourceRanges": ["10.0.0.0/8"]}
 
 
 def party(index):
@@ -36,8 +39,11 @@ def party_values(index, keycloak_certificate=None, identities=None):
                          publicUrl=f"https://{name}-public.{ns}.svc:8080")
             if identities:
                 entry.update(certificate=identities[peer]["tls.crt"], spkiSha256=identities[peer]["spki-sha256"])
-        elif identities:
-            entry["spkiSha256"] = identities[peer]["spki-sha256"]
+        else:
+            if index == 1:
+                entry.update(internal={"service": EXPOSED}, public={"service": EXPOSED})
+            if identities:
+                entry["spkiSha256"] = identities[peer]["spki-sha256"]
         peers.append(entry)
     others = [party(peer) for peer in PARTIES if peer != index]
     keeper_pods = {"tkeeper.org/cluster": "demo", "app.kubernetes.io/name": "tkeeper"}
@@ -45,8 +51,8 @@ def party_values(index, keycloak_certificate=None, identities=None):
         "setup": "federation",
         "localPeers": [index],
         "cluster": {"name": "demo", "threshold": 2, "peers": peers},
-        "bootToken": {"existingSecret": "demo-boot"},
-        "hub": {"host": f"hub.party-{index}.test", "oci": {"existingSecret": "demo-oci-pull"}},
+        "bootToken": {"existingSecret": SHARED["bootToken.existingSecret"]},
+        "hub": {"host": f"hub.party-{index}.test", "oci": {"existingSecret": SHARED["hub.oci.existingSecret"]}},
         "authority": {"arbitrary": True},
         "networkPolicy": {
             "internal": {"from": [{"namespaceSelector": {"matchExpressions": [namespaces(others)]},
@@ -96,15 +102,11 @@ def deploy_federation(kubectl, kubeconfig, chart, base_values, run_with_diagnost
             subprocess.run(["helm", "--kubeconfig", str(kubeconfig), "-n", party(index), verb, "wizard", str(chart),
                             *base_values, "-f", overlay.name, "--hide-notes", *extra], check=True, timeout=360)
 
-    shared = {"demo-boot": {"token": secrets.token_urlsafe(36)},
-              "demo-oci-pull": {"username": "federation", "password": secrets.token_urlsafe(24)}}
+    handed_over = {"bootToken": secrets.token_urlsafe(36), "registryPassword": secrets.token_urlsafe(24)}
     for index in PARTIES:
-        subprocess.run([*kubectl, "create", "namespace", party(index)], check=True, capture_output=True)
-        for name, data in shared.items():
-            secret = {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": name, "namespace": party(index)},
-                      "stringData": data}
-            subprocess.run([*kubectl, "create", "-f", "-"], input=json.dumps(secret), text=True, check=True,
-                           capture_output=True)
+        run_steps(prerequisite("federation-secrets")["steps"], handed_over, kubectl, kubectl,
+                  {"partyNamespaces": [{"namespace": party(index)}]})
+    print("Every party created the shared Secrets with the landing's commands", flush=True)
 
     def replace_peer(index):
         pod = f"pod/demo-{index}-0"
@@ -122,6 +124,10 @@ def deploy_federation(kubectl, kubeconfig, chart, base_values, run_with_diagnost
         keycloak = configmap(scoped(1), "demo-internal-trust")["keycloak.crt"]
         for index in PARTIES[1:]:
             helm(index, "install", party_values(index, keycloak))
+
+        run_steps(prerequisite("peer-exposure")["steps"], {"cluster": "demo"}, kubectl, kubectl,
+                  {"localPeers": [{"peer": "1", "peerNamespace": party(1)}]})
+        print("Party 1 exposed its peer through LoadBalancers with the landing's commands", flush=True)
 
         identities = {}
         for index in PARTIES:

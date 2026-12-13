@@ -9,6 +9,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+from edge import chart_values, check_edge, install_gateway, platform_steps, run_steps
 from federation import deploy_federation
 from maintenance import unlock, wait_for
 
@@ -143,12 +144,14 @@ def worker_ready(docker, node):
     return ready_nodes(docker, node) > 0
 
 
+SELF_MANAGED = "self-managed"
+EDGE_HOSTS = {"hub": "hub.wizard.test", "sso": "sso.wizard.test"}
 POOL_LABEL = "tkeeper.org/pool=keeper"
 POOL_TAINT = "tkeeper.org/dedicated=true:NoSchedule"
 
 
-def add_workers(docker, network, server, count):
-    """Joins tainted keeper-pool agents, one per zone, to the cluster Floci created."""
+def add_workers(docker, network, server, count, labeled=True):
+    """Joins keeper-pool agents to the cluster. labeled: tainted and zoned at join, as a cloud node pool does."""
     node = json.loads(command(*docker, "exec", server, "kubectl", "get", "nodes", "-o", "json"))["items"][0]
     address = next(a["address"] for a in node["status"]["addresses"] if a["type"] == "InternalIP")
     attached = json.loads(command(*docker, "inspect", server, "--format", "{{json .NetworkSettings.Networks}}"))
@@ -159,10 +162,10 @@ def add_workers(docker, network, server, count):
         join.write(f"K3S_URL=https://{address}:6443\nK3S_TOKEN={token}\n")
         join.flush()
         for zone in range(1, count + 1):
+            pool = [f"--node-label={POOL_LABEL}", f"--node-label=topology.kubernetes.io/zone=zone-{zone}",
+                    f"--node-taint={POOL_TAINT}"] if labeled else []
             command(*docker, "run", "-d", "--privileged", "--name", f"{network}-worker-{zone}", "--network", lan,
-                    "--tmpfs", "/run", "--tmpfs", "/var/run", "--env-file", join.name, image, "agent",
-                    f"--node-label={POOL_LABEL}", f"--node-label=topology.kubernetes.io/zone=zone-{zone}",
-                    f"--node-taint={POOL_TAINT}")
+                    "--tmpfs", "/run", "--tmpfs", "/var/run", "--env-file", join.name, image, "agent", *pool)
     wait_for(f"{count} keeper pool workers", lambda: ready_nodes(docker, server) == count + 1, timeout=180)
 
 
@@ -327,15 +330,10 @@ def deploy(docker, node, kubeconfig, args, platform):
     values = ["-f", str(EVALUATION), "--set-string", "resources.requests.cpu=250m,resources.limits.cpu=1,"
               "resources.requests.memory=640Mi,resources.limits.memory=640Mi"]
     if args.hardened:
-        toleration = dict(zip(("key", "value"), POOL_TAINT.split(":")[0].split("=")), operator="Equal",
-                          effect="NoSchedule")
         values += ["--set", "evaluation=false,scheduling.nodeSpread=required,scheduling.zoneSpread=required,"
-                   "scheduling.dedicatedPool.enabled=true,priorityClass.create=true,hub.replicas=2,"
-                   "hub.host=hub.wizard.test,keycloak.host=sso.wizard.test,edge.type=gateway",
-                   "--set-string", "resources.requests.cpu=1",
-                   "--set-json", "scheduling.dedicatedPool.nodeSelector=" + json.dumps(dict([POOL_LABEL.split("=")])),
-                   "--set-json", "scheduling.dedicatedPool.tolerations=" + json.dumps([toleration]),
-                   "--set-json", 'edge.gateway.parentRefs=[{"name":"public","sectionName":"https"}]']
+                   "priorityClass.create=true,hub.replicas=2,"
+                   f"hub.host={EDGE_HOSTS['hub']},keycloak.host={EDGE_HOSTS['sso']}",
+                   "--set-string", "resources.requests.cpu=1", *chart_values("keeper-nodes"), *chart_values("gateway")]
     if args.values:
         values += ["-f", str(args.values)]
     if args.edition:
@@ -346,23 +344,37 @@ def deploy(docker, node, kubeconfig, args, platform):
         members = [{"id": i, "namespace": ns} for i, ns in enumerate(peers.values(), 1)]
         values += ["--set", "createNamespaces=true", "--set-json", "cluster.peers=" + json.dumps(members)]
     values += ["--set", "cluster.name=demo,authority.arbitrary=true,disruption.blockEviction=true,disruption.doNotDisrupt=true"]
-    create_retained_class(kubectl)
-    values += ["--set", "storage.className=test-retain"]
+    if platform == SELF_MANAGED:
+        workers = command(*kubectl, "get", "nodes", "-l", "!node-role.kubernetes.io/control-plane", "-o",
+                          "jsonpath={.items[*].metadata.name}").split()
+        machines = [{"node": name, "zone": f"room-{index}"} for index, name in enumerate(workers, 1)]
+        steps = platform_steps("keeper-nodes", platform) + platform_steps("storage", platform)
+        run_steps(steps, {"provisioner": "rancher.io/local-path"}, helm[:-2], kubectl[:-2], {"keeperNodes": machines})
+        values += chart_values("storage", platform)
+        print("Machines and storage prepared with the self-managed steps", flush=True)
+    else:
+        create_retained_class(kubectl)
+        values += ["--set", "storage.className=test-retain"]
+    edge_certificate = None
     if args.hardened:
-        gateway_api = ("crd/httproutes.gateway.networking.k8s.io", "crd/backendtlspolicies.gateway.networking.k8s.io")
-        wait_for("Gateway API CRDs", lambda: subprocess.run([*kubectl, "get", *gateway_api], capture_output=True,
-                                                            timeout=30).returncode == 0, timeout=180)
-        command(*kubectl, "wait", "--for=condition=Established", "--timeout=60s", *gateway_api, capture=False)
-    capacity = EXCLUDED_CAPACITY[platform]
-    command(*kubectl, "label", "nodes", "--all", capacity, "--overwrite")
+        edge_certificate = install_gateway(docker, node, helm[:-2], kubectl[:-2], list(EDGE_HOSTS.values()))
+        print("Envoy Gateway installed from the landing's steps", flush=True)
+    capacity = EXCLUDED_CAPACITY.get(platform)
+    if capacity:
+        command(*kubectl, "label", "nodes", "--all", capacity, "--overwrite")
     command(*helm, "install", CLUSTER, str(CHART), "--create-namespace", "--hide-notes", *values, capture=False)
     try:
-        wait_for("Keeper to reject " + capacity, lambda: check_unschedulable(kubectl, len(peers)), timeout=90)
-        command(*kubectl, "label", "nodes", "--all", capacity.split("=")[0] + "-")
-        print("Scheduler excluded " + capacity, flush=True)
+        if capacity:
+            wait_for("Keeper to reject " + capacity, lambda: check_unschedulable(kubectl, len(peers)), timeout=90)
+            command(*kubectl, "label", "nodes", "--all", capacity.split("=")[0] + "-")
+            print("Scheduler excluded " + capacity, flush=True)
         for component in ("keycloak", "hub"):
             command(*kubectl, "rollout", "status", f"deployment/demo-{component}", "--timeout=480s",
                     capture=False, timeout=500)
+        if edge_certificate:
+            tools = command("helm", "show", "values", str(CHART), "--jsonpath",
+                            "{.toolsImage.repository}:{.toolsImage.tag}@{.toolsImage.digest}")
+            check_edge(kubectl[:-2], NAMESPACE, tools, edge_certificate, EDGE_HOSTS["hub"], EDGE_HOSTS["sso"])
         wait_peers(kubectl, peers)
         command(*helm, "test", CLUSTER, "--logs", "--timeout", "180s", capture=False)
         maintenance(helm, kubectl, values, peers)
@@ -391,7 +403,34 @@ def cleanup(docker, network, api):
                 command(*docker, "volume", "rm", volume)
 
 
+def run_self_managed(docker, args):
+    """Kubernetes the customer installed on their own machines: plain k3s, no cloud API."""
+    network = f"wizard-floci-{uuid.uuid4().hex[:12]}"
+    server = f"{network}-server"
+    command(*docker, "network", "create", network)
+    try:
+        command(*docker, "run", "-d", "--privileged", "--name", server, "--network", network, "--tmpfs", "/run",
+                "--tmpfs", "/var/run", "-p", "127.0.0.1::6443", K3S_IMAGE, "server", "--disable=traefik",
+                "--tls-san=127.0.0.1")
+        wait_for("self-managed control plane", lambda: subprocess.run(
+            [*docker, "exec", server, "kubectl", "get", "nodes"], capture_output=True).returncode == 0
+            and worker_ready(docker, server), timeout=180)
+        add_workers(docker, network, server, 1 if args.solo else 3, labeled=False)
+        config = command(*docker, "exec", server, "cat", "/etc/rancher/k3s/k3s.yaml")
+        config = config.replace("https://127.0.0.1:6443", f"https://127.0.0.1:{host_port(docker, server, 6443)}")
+        with tempfile.TemporaryDirectory(prefix="wizard-floci-") as directory:
+            kubeconfig = Path(directory) / "kubeconfig"
+            kubeconfig.touch(mode=0o600)
+            kubeconfig.write_text(config)
+            print("self-managed: plain k3s with three unlabelled machines", flush=True)
+            deploy(docker, server, kubeconfig, args, SELF_MANAGED)
+    finally:
+        cleanup(docker, network, None)
+
+
 def run(docker, platform, args):
+    if platform == SELF_MANAGED:
+        return run_self_managed(docker, args)
     image, port, cloud, storage, network_key, *settings = EMULATORS[platform]
     if platform == "oke":
         node_image = K3S_IMAGE
@@ -439,7 +478,7 @@ def run(docker, platform, args):
 
 def main():
     parser = argparse.ArgumentParser(description="Provision disposable Floci Kubernetes clusters and test Wizard.")
-    parser.add_argument("platform", choices=[*EMULATORS, "all"])
+    parser.add_argument("platform", choices=[*EMULATORS, SELF_MANAGED, "all"])
     parser.add_argument("--docker-context", required=True, help="Local Docker context on a disposable VM or CI runner")
     parser.add_argument("--edition", choices=["ai", "digital-assets", "agentic-finance", "pki"])
     parser.add_argument("--solo", action="store_true")
@@ -456,6 +495,8 @@ def main():
         parser.error(f"Values file does not exist: {args.values}")
     if args.federation and (args.solo or args.hardened):
         parser.error("--federation runs three evaluation parties: combine it with neither --solo nor --hardened")
+    if args.platform == SELF_MANAGED and not args.hardened:
+        parser.error("self-managed tests the steps for own servers: add --hardened")
     if args.cluster_only and (args.load_image or args.hardened or args.federation):
         parser.error("--load-image, --hardened and --federation require a deployment")
 

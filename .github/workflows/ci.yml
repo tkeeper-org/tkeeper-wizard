@@ -30,6 +30,10 @@ jobs:
           - check: aks
             edition: digital-assets
             topology: --federation
+          - check: self-managed
+            edition: pki
+            topology: --hardened
+          - check: pools
     name: ${{ matrix.check }} ${{ matrix.edition }} ${{ matrix.topology }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -51,8 +55,11 @@ jobs:
           python3 -m unittest discover -s tests -v
           helm package charts/tkeeper -d "$RUNNER_TEMP"
           helm template demo "$RUNNER_TEMP"/tkeeper-*.tgz -f charts/tkeeper/examples/evaluation.yaml > /dev/null
+      - name: Check node pool commands with each cloud's CLI
+        if: matrix.check == 'pools'
+        run: python3 tests/pool_commands.py all --docker-context default
       - name: Test deployment, upgrade and peer replacement
-        if: matrix.check != 'chart'
+        if: matrix.check != 'chart' && matrix.check != 'pools'
         run: |
           python3 tests/floci_deploy.py ${{ matrix.check }} --docker-context default \
             --edition ${{ matrix.edition }} ${{ matrix.topology }}
