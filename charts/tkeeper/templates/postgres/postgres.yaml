@@ -1,0 +1,205 @@
+{{- if eq (include "tkeeper.bundledPostgres" .) "true" }}
+{{- $name := include "tkeeper.postgresName" . -}}
+{{- $selector := include "tkeeper.componentSelector" (dict "root" . "component" "postgres") -}}
+{{- $databases := list -}}
+{{- if empty .Values.hub.database.url }}{{ $databases = append $databases "hub" }}{{ end -}}
+{{- if .Values.keycloak.enabled }}{{ $databases = append $databases "keycloak" }}{{ end -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tkeeper.componentLabels" (dict "root" . "component" "postgres") | nindent 4 }}
+data:
+  # TLS only. Each service reaches only its own database.
+  pg_hba.conf: |
+    local all postgres scram-sha-256
+    {{- range $databases }}
+    hostssl {{ . }} {{ . }} all scram-sha-256
+    {{- end }}
+    host all all all reject
+  # Runs once, when the data directory is created.
+  10-tkeeper.sh: |
+    #!/bin/sh
+    set -eu
+    {{- range $databases }}
+    psql -v ON_ERROR_STOP=1 -v password="${{ upper . }}_PASSWORD" --username postgres --dbname postgres <<'SQL'
+    CREATE ROLE {{ . }} LOGIN PASSWORD :'password';
+    CREATE DATABASE {{ . }} OWNER {{ . }};
+    REVOKE ALL ON DATABASE {{ . }} FROM PUBLIC;
+    SQL
+    {{- end }}
+    {{- if has "hub" $databases }}
+    psql -v ON_ERROR_STOP=1 --username postgres --dbname hub -c 'CREATE EXTENSION IF NOT EXISTS pg_trgm'
+    {{- end }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tkeeper.componentLabels" (dict "root" . "component" "postgres") | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tkeeper.componentLabels" (dict "root" . "component" "postgres") | nindent 4 }}
+spec:
+  replicas: 1
+  serviceName: {{ $name }}
+  selector:
+    matchLabels:
+      {{- $selector | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "tkeeper.componentLabels" (dict "root" . "component" "postgres") | nindent 8 }}
+      annotations:
+        tkeeper.org/config-checksum: {{ $databases | toJson | sha256sum }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "tkeeper.podSecurityContext" (dict "root" . "uid" 70 "gid" 70) | nindent 8 }}
+      {{- with .Values.hub.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.hub.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: postgres
+          image: {{ include "tkeeper.imageRef" (dict "root" . "field" "postgres.image" "image" .Values.postgres.image) }}
+          imagePullPolicy: {{ .Values.postgres.image.pullPolicy }}
+          args:
+            - postgres
+            - -c
+            - listen_addresses=*
+            - -c
+            - hba_file=/etc/postgresql/config/pg_hba.conf
+            - -c
+            - ssl=on
+            - -c
+            - ssl_cert_file=/etc/postgresql/tls/tls.crt
+            - -c
+            - ssl_key_file=/etc/postgresql/tls/tls.key
+            - -c
+            - ssl_min_protocol_version=TLSv1.3
+            - -c
+            - ssl_groups=X25519MLKEM768{{ if .Values.keycloak.enabled }}:X25519{{ end }}
+            - -c
+            - password_encryption=scram-sha-256
+          env:
+            - { name: POSTGRES_USER, value: postgres }
+            - { name: POSTGRES_INITDB_ARGS, value: "--auth-local=scram-sha-256 --auth-host=scram-sha-256 --data-checksums" }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ $name }}, key: superuser-password } }
+            {{- range $databases }}
+            - name: {{ upper . }}_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ $name }}, key: {{ . }}-password } }
+            {{- end }}
+          ports:
+            - { name: postgres, containerPort: 5432 }
+          readinessProbe:
+            exec: { command: [pg_isready, --host, /var/run/postgresql, --username, postgres] }
+            periodSeconds: 10
+          livenessProbe:
+            exec: { command: [pg_isready, --host, /var/run/postgresql, --username, postgres] }
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            failureThreshold: 6
+          securityContext:
+            {{- include "tkeeper.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.postgres.resources | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql }
+            - { name: config, mountPath: /etc/postgresql/config, readOnly: true }
+            - { name: init, mountPath: /docker-entrypoint-initdb.d, readOnly: true }
+            - { name: tls, mountPath: /etc/postgresql/tls, readOnly: true }
+            - { name: socket, mountPath: /var/run/postgresql }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: data-{{ $name }}-0
+        - name: config
+          configMap: { name: {{ $name }}, items: [{ key: pg_hba.conf, path: pg_hba.conf }] }
+        - name: init
+          configMap: { name: {{ $name }}, items: [{ key: 10-tkeeper.sh, path: 10-tkeeper.sh, mode: 0555 }] }
+        # PostgreSQL accepts a root-owned key readable by its group.
+        - name: tls
+          secret: { secretName: {{ $name }}-tls, defaultMode: 0440 }
+        - name: socket
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data-{{ $name }}-0
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $selector | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .Values.postgres.storage.className | default .Values.storage.className }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.postgres.storage.size | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tkeeper.componentLabels" (dict "root" . "component" "postgres") | nindent 4 }}
+spec:
+  selector:
+    {{- $selector | nindent 4 }}
+  ports:
+    - { name: postgres, port: 5432, targetPort: postgres }
+{{- if .Values.networkPolicy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tkeeper.componentLabels" (dict "root" . "component" "postgres") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- $selector | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports: [{ port: 5432, protocol: TCP }]
+      from:
+        {{- range list "hub" "keycloak" }}
+        - podSelector: { matchLabels: {{ include "tkeeper.componentSelector" (dict "root" $ "component" .) | fromYaml | toJson }} }
+        {{- end }}
+        - podSelector: { matchLabels: { tkeeper.org/preflight: {{ .Values.cluster.name | quote }} } }
+  egress:
+    - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+{{- end }}
+{{- end }}

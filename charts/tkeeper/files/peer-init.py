@@ -1,22 +1,22 @@
 """Prepares a keeper peer before start.
 
-1. Creates the peer identity (EC P-384 key, self-signed certificate) on the peer volume once.
+1. Creates the peer identity (EC P-384 key, self-signed certificate, PEM) on the peer volume once.
    The key never leaves the volume. Certificate renewal and SAN changes keep the key, so the
    SPKI pin stays valid.
 2. Publishes the certificate and its SPKI pin to the peer's identity ConfigMap.
-3. Waits for every other peer's certificate, checks the expected pins and writes the trust store
-   and runtime.conf with keeper.peers bindings and TLS paths.
+3. Waits for every other peer's certificate, checks the expected pins and writes runtime.conf:
+   TLS identities and keeper.peers with one pin per peer. The pins alone authenticate peers in
+   both directions, so there are no trust stores.
 
-Runs on python3.9 with keytool from the keeper image.
+Requires Python and OpenSSL.
 """
 
 import datetime
 import json
 import os
-import secrets
 import subprocess
 import sys
-import tempfile
+from pathlib import Path
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -26,90 +26,114 @@ from tkeeper_common import configmap_path, fail, kube_request, log, not_after, s
 
 tkeeper_common.LOG_PREFIX = "tkeeper-init"
 
-KEYTOOL = "/opt/tkeeper-java/bin/keytool"
 STATE = os.environ.get("STATE_DIR", "/var/lib/tkeeper")
 RUNTIME = os.environ.get("RUNTIME_DIR", "/run/tkeeper")
 REMOTE = os.environ.get("REMOTE_CERT_DIR", "/etc/tkeeper/remote")
 TLS = os.path.join(STATE, "tls")
-IDENTITY = os.path.join(TLS, "identity.p12")
-IDENTITY_PASS = os.path.join(TLS, "identity.pass")
-IDENTITY_SANS = os.path.join(TLS, "identity.sans")
-IDENTITY_CERT = os.path.join(TLS, "identity.crt")
-TRUST = os.path.join(RUNTIME, "peers-trust.p12")
-JVM_TRUST = os.path.join(RUNTIME, "jvm-trust.p12")
-# Trust stores hold public certificates only.
-TRUST_PASS = "tkeeper-public-trust"
-ALIAS = "peer"
+KEY = os.path.join(TLS, "tls.key")
+CERT = os.path.join(TLS, "tls.crt")
+SANS = os.path.join(TLS, "identity.sans")
+LEGACY_STORE = os.path.join(TLS, "identity.p12")
+LEGACY_PASS = os.path.join(TLS, "identity.pass")
 VALIDITY_DAYS = 3650
 RENEW_BEFORE = datetime.timedelta(days=90)
+IDENTITY_REFRESH = "1h"
 POLL_SECONDS = 5
 LOG_EVERY_SECONDS = 60
 
 
-def keytool(*arguments):
-    result = subprocess.run([KEYTOOL, *arguments], capture_output=True, text=True)
+def openssl(*arguments, data=None):
+    result = subprocess.run(["openssl", *arguments], input=data, capture_output=True, text=True)
     if result.returncode != 0:
-        fail("keytool %s failed: %s" % (arguments[0], (result.stderr or result.stdout).strip()))
+        fail("openssl %s failed: %s" % (arguments[0], (result.stderr or result.stdout).strip()))
     return result.stdout
 
 
 def write_private(path, content):
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    temporary = path + ".tmp"
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(descriptor, "w") as file:
         file.write(content)
+    os.replace(temporary, path)
 
 
 # --- identity
 
 
-def identity_extensions(sans):
-    return ["-ext", "SAN=" + ",".join("dns:" + name for name in sans),
-            "-ext", "EKU=serverAuth,clientAuth",
-            "-ext", "KU=digitalSignature"]
+def self_sign(fullname, sans):
+    """Writes a new certificate for the existing key."""
+    temporary = CERT + ".tmp"
+    openssl("req", "-x509", "-new", "-key", KEY, "-sha384", "-days", str(VALIDITY_DAYS),
+            "-subj", "/CN=" + fullname,
+            "-addext", "subjectAltName=" + ",".join("DNS:" + name for name in sans),
+            "-addext", "extendedKeyUsage=serverAuth,clientAuth",
+            "-addext", "keyUsage=critical,digitalSignature",
+            "-addext", "basicConstraints=critical,CA:FALSE",
+            "-out", temporary)
+    os.chmod(temporary, 0o644)
+    os.replace(temporary, CERT)
+    write_private(SANS, ",".join(sans))
 
 
-def export_certificate(password):
-    return keytool("-exportcert", "-rfc", "-alias", ALIAS, "-keystore", IDENTITY,
-                   "-storetype", "PKCS12", "-storepass", password)
+def migrate_legacy_store():
+    """Moves a PKCS12 identity made by an earlier chart version to PEM files, keeping its key."""
+    if os.path.exists(KEY) or not os.path.exists(LEGACY_STORE):
+        return
+    key = openssl("pkcs12", "-in", LEGACY_STORE, "-nocerts", "-nodes", "-passin", "file:" + LEGACY_PASS)
+    key = openssl("pkey", data=key)
+    write_private(KEY, key)
+    os.unlink(LEGACY_STORE)
+    os.unlink(LEGACY_PASS)
+    log("moved the peer key from identity.p12 to PEM")
 
 
-def ensure_identity(fullname, sans):
+def ensure_identity(fullname, sans, expected_pin=""):
     os.makedirs(TLS, mode=0o700, exist_ok=True)
-    if not os.path.exists(IDENTITY):
-        password = secrets.token_urlsafe(32)
-        write_private(IDENTITY_PASS, password)
-        keytool("-genkeypair", "-alias", ALIAS, "-keyalg", "EC", "-groupname", "secp384r1",
-                "-sigalg", "SHA384withECDSA", "-dname", "CN=" + fullname,
-                "-validity", str(VALIDITY_DAYS), "-keystore", IDENTITY, "-storetype", "PKCS12",
-                "-storepass", password, *identity_extensions(sans))
-        write_private(IDENTITY_SANS, ",".join(sans))
+    migrate_legacy_store()
+    if not os.path.exists(KEY):
+        if expected_pin or os.path.exists(CERT) or os.path.exists(os.path.join(STATE, "db")):
+            fail("peer identity key missing. Restore the original volume before starting Keeper")
+        key = openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-384")
+        write_private(KEY, key)
+        self_sign(fullname, sans)
         log("created peer identity")
+    elif not os.path.exists(CERT):
+        self_sign(fullname, sans)
 
-    with open(IDENTITY_PASS) as file:
-        password = file.read().strip()
-    pem = export_certificate(password)
-
-    recorded = open(IDENTITY_SANS).read().strip() if os.path.exists(IDENTITY_SANS) else ""
+    pem = Path(CERT).read_text()
+    if openssl("pkey", "-in", KEY, "-pubout") != openssl("x509", "-pubkey", "-noout", data=pem):
+        fail("the certificate and private key on this volume do not match")
+    if expected_pin and spki_sha256(pem) != expected_pin:
+        fail("wrong peer volume. The identity does not match the recorded SPKI pin")
+    recorded = Path(SANS).read_text().strip() if os.path.exists(SANS) else ""
     expiring = not_after(pem) - datetime.datetime.now(datetime.timezone.utc) < RENEW_BEFORE
     if recorded != ",".join(sans) or expiring:
         pin = spki_sha256(pem)
-        keytool("-selfcert", "-alias", ALIAS, "-sigalg", "SHA384withECDSA", "-dname", "CN=" + fullname,
-                "-validity", str(VALIDITY_DAYS), "-keystore", IDENTITY, "-storetype", "PKCS12",
-                "-storepass", password, *identity_extensions(sans))
-        write_private(IDENTITY_SANS, ",".join(sans))
-        pem = export_certificate(password)
+        self_sign(fullname, sans)
+        pem = Path(CERT).read_text()
         if spki_sha256(pem) != pin:
             fail("certificate renewal changed the peer key")
         log("renewed peer certificate with the same key")
-
-    os.chmod(IDENTITY, 0o600)
-    write_private(IDENTITY_CERT, pem)
-    return password, pem
+    return pem
 
 
-def publish(namespace, fullname, pem, pin):
+def published_identity(namespace, fullname, expected):
+    status, body = kube_request("GET", configmap_path(namespace, fullname + "-identity"))
+    if status != 200:
+        fail("cannot verify the existing identity for %s (HTTP %d)" % (fullname, status))
+    data = body.get("data") or {}
+    pin = data.get("spki-sha256")
+    certificate = data.get("tls.crt")
+    if (pin or certificate) and (not certificate or pin != spki_sha256(certificate)):
+        fail("inconsistent published identity for " + fullname)
+    if expected and pin and expected != pin:
+        fail("the configured SPKI pin differs from the published identity of " + fullname)
+    return expected or pin, body["metadata"]["resourceVersion"]
+
+
+def publish(namespace, fullname, pem, pin, version):
     status, _ = kube_request("PATCH", configmap_path(namespace, fullname + "-identity"),
-                             {"data": {"tls.crt": pem, "spki-sha256": pin}})
+                             {"metadata": {"resourceVersion": version}, "data": {"tls.crt": pem, "spki-sha256": pin}})
     if status != 200:
         fail("cannot publish the peer certificate to ConfigMap %s/%s-identity (HTTP %d)"
              % (namespace, fullname, status))
@@ -126,16 +150,20 @@ def local_certificate(peer):
 
 
 def remote_certificate(peer):
-    path = os.path.join(REMOTE, "%d.crt" % peer["id"])
-    if not os.path.exists(path):
+    path = Path(REMOTE) / ("%d.json" % peer["id"])
+    if not path.exists():
         return None
-    content = open(path).read()
-    return content if content.strip() else None
+    identity = json.loads(path.read_text())
+    pin = identity.get("spkiSha256")
+    pem = identity["certificate"]
+    if not pin or spki_sha256(pem) != pin:
+        fail("remote certificate and SPKI pin disagree for peer %d" % peer["id"])
+    return pem
 
 
 def collect_certificates(peers):
     pending = {peer["id"]: peer for peer in peers}
-    certificates = {}
+    pins = {}
     last_log = 0.0
     while pending:
         for peer_id, peer in list(pending.items()):
@@ -149,7 +177,7 @@ def collect_certificates(peers):
             if peer["spkiSha256"] and peer["spkiSha256"] != pin:
                 fail("certificate of peer %d has SPKI pin %s, expected %s"
                      % (peer_id, pin, peer["spkiSha256"]))
-            certificates[peer_id] = (pem, pin)
+            pins[peer_id] = pin
             del pending[peer_id]
             log("peer %d certificate accepted, SPKI pin %s" % (peer_id, pin))
         if pending and time.monotonic() - last_log >= LOG_EVERY_SECONDS:
@@ -160,47 +188,16 @@ def collect_certificates(peers):
                 log("waiting for the certificate of peer %d in %s" % (peer_id, where))
         if pending:
             time.sleep(POLL_SECONDS)
-    return certificates
+    if len(set(pins.values())) != len(pins):
+        fail("two peers present the same key; every peer needs its own identity")
+    return pins
 
 
-# --- runtime files
+# --- runtime configuration
 
 
-def import_certificate(store, alias, pem):
-    with tempfile.NamedTemporaryFile("w", suffix=".crt", dir=RUNTIME, delete=False) as file:
-        file.write(pem)
-    try:
-        keytool("-importcert", "-noprompt", "-alias", alias, "-file", file.name,
-                "-keystore", store, "-storetype", "PKCS12", "-storepass", TRUST_PASS)
-    finally:
-        os.unlink(file.name)
-
-
-def build_peer_trust(certificates):
-    for peer_id, (pem, _) in sorted(certificates.items()):
-        import_certificate(TRUST, "peer-%d" % peer_id, pem)
-
-
-def build_jvm_trust(bundle_path):
-    keytool("-importkeystore", "-noprompt", "-srckeystore", "/etc/pki/java/cacerts",
-            "-srcstorepass", "changeit", "-destkeystore", JVM_TRUST, "-deststoretype", "PKCS12",
-            "-deststorepass", TRUST_PASS)
-    content = open(bundle_path).read()
-    blocks = content.split("-----END CERTIFICATE-----")
-    count = 0
-    for block in blocks:
-        if "-----BEGIN CERTIFICATE-----" not in block:
-            continue
-        pem = block[block.index("-----BEGIN CERTIFICATE-----"):] + "-----END CERTIFICATE-----\n"
-        import_certificate(JVM_TRUST, "extra-ca-%d" % count, pem)
-        count += 1
-    if count == 0:
-        fail("auth.jwt.caBundle contains no PEM certificate")
-    log("JVM trust store: system CAs and %d extra CA certificates" % count)
-
-
-def runtime_config(password, others, certificates, public_mode):
-    identity = {"key-store-path": IDENTITY, "key-store-password": password, "key-store-type": "PKCS12"}
+def runtime_config(others, pins, own_pin, public_mode):
+    identity = {"certificate-chain-path": CERT, "private-key-path": KEY, "refresh-every": IDENTITY_REFRESH}
     if public_mode == "secret":
         public_tls = {"enabled": True,
                       "certificate-chain-path": "/etc/tkeeper/public-tls/tls.crt",
@@ -210,11 +207,12 @@ def runtime_config(password, others, certificates, public_mode):
         public_tls = dict(identity, enabled=True)
     keeper = {"server": {"public": {"tls": public_tls}}}
     if others:
-        trust = {"trust-store-path": TRUST, "trust-store-password": TRUST_PASS, "trust-store-type": "PKCS12"}
-        keeper["server"]["internal"] = {"tls": dict(identity, enabled=True, **{"client-auth": True}, **trust)}
-        keeper["client"] = dict(identity, tls=True, **trust)
+        if own_pin in pins.values():
+            fail("another peer presents this peer's key; every peer needs its own identity")
+        keeper["server"]["internal"] = {"tls": dict(identity, enabled=True, **{"client-auth": True})}
+        keeper["client"] = dict(identity, tls=True)
         keeper["peers"] = [{"id": peer["id"], "internal-url": peer["internalUrl"],
-                            "tls-spki-sha256": certificates[peer["id"]][1]}
+                            "tls-spki-sha256": pins[peer["id"]], "can-initiate": peer["initiator"]}
                            for peer in sorted(others, key=lambda item: item["id"])]
     return json.dumps({"keeper": keeper}, indent=2)
 
@@ -229,31 +227,17 @@ def main():
     expected_pin = os.environ.get("PEER_SPKI_SHA256", "")
     public_mode = os.environ.get("PUBLIC_TLS_MODE", "self")
 
-    password, pem = ensure_identity(fullname, sans)
+    pinned, version = published_identity(namespace, fullname, expected_pin)
+    pem = ensure_identity(fullname, sans, pinned)
     pin = spki_sha256(pem)
-    if expected_pin and expected_pin != pin:
-        fail("this peer's key has SPKI pin %s, but cluster.peers[%d].spkiSha256 expects %s. "
-             "The peer volume holds a different identity than the one recorded for the cluster"
-             % (pin, peer_id - 1, expected_pin))
-    publish(namespace, fullname, pem, pin)
+    publish(namespace, fullname, pem, pin, version)
     log("peer %d identity published, SPKI pin %s" % (peer_id, pin))
 
-    os.makedirs(RUNTIME, mode=0o700, exist_ok=True)
-    for stale in (TRUST, JVM_TRUST):
-        if os.path.exists(stale):
-            os.unlink(stale)
-
     others = [peer for peer in peers if peer["id"] != peer_id]
-    certificates = collect_certificates(others)
-    if others:
-        build_peer_trust(certificates)
+    pins = collect_certificates(others)
 
-    bundle = os.environ.get("JWKS_CA_FILE", "")
-    if bundle and os.path.exists(bundle):
-        build_jvm_trust(bundle)
-
-    write_private(os.path.join(RUNTIME, "runtime.conf"),
-                  runtime_config(password, others, certificates, public_mode))
+    os.makedirs(RUNTIME, mode=0o700, exist_ok=True)
+    write_private(os.path.join(RUNTIME, "runtime.conf"), runtime_config(others, pins, pin, public_mode))
     log("runtime configuration written for %d peers" % len(others))
 
 

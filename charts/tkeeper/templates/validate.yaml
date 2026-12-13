@@ -1,18 +1,38 @@
 {{- $model := include "tkeeper.model" . | fromJson -}}
 {{- $total := len .Values.cluster.peers -}}
 {{- $threshold := int .Values.cluster.threshold -}}
-{{- $tier := .Values.tier -}}
+{{- $setup := .Values.setup -}}
+{{- $evaluation := .Values.evaluation -}}
+{{- $hostPattern := "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$" -}}
 
-{{- if not (has $tier (list "sandbox" "team" "production")) -}}
-{{- fail (printf "tier must be sandbox, team or production, got %q" $tier) -}}
+{{- /* Settings an earlier chart version used. */ -}}
+{{- if .Values.auth.jwt -}}
+{{- fail "auth.jwt was replaced by auth.issuers: move the identity provider into auth.issuers[0], and auth.jwt.caBundle into trust.caBundle" -}}
 {{- end -}}
-{{- if not (has .Values.profile (list "core" "digital-assets" "payments" "pki")) -}}
-{{- fail (printf "profile must be core, digital-assets, payments or pki, got %q" .Values.profile) -}}
+{{- if or (hasKey .Values.oras "existingSecret") (hasKey .Values.oras "insecure") -}}
+{{- fail "oras.existingSecret and oras.insecure were removed: keepers pull authorities from Hub's registry over TLS with the credentials in hub.oci.existingSecret" -}}
+{{- end -}}
+{{- if or (hasKey .Values.webauthn "enabled") (hasKey .Values.webauthn "rpId") (hasKey .Values.webauthn "origins") -}}
+{{- fail "webauthn.enabled, rpId and origins were removed: approver passkeys always use hub.host" -}}
+{{- end -}}
+{{- range .Values.cluster.peers }}{{ if hasKey . "coordinator" -}}
+{{- fail "cluster.peers[].coordinator was replaced by cluster.initiators: list the peers that may start operations" -}}
+{{- end }}{{ end -}}
+
+{{- if not (has $setup (list "solo" "cluster" "federation")) -}}
+{{- fail (printf "setup must be solo, cluster or federation, got %q" $setup) -}}
+{{- end -}}
+{{- if not (kindIs "bool" $evaluation) -}}
+{{- fail "evaluation must be true or false" -}}
+{{- end -}}
+{{- if not (has .Values.edition (list "ai" "digital-assets" "agentic-finance" "pki")) -}}
+{{- fail (printf "edition must be ai, digital-assets, agentic-finance or pki, got %q" .Values.edition) -}}
 {{- end -}}
 {{- if not (regexMatch "^[a-z]([-a-z0-9]{0,38}[a-z0-9])?$" .Values.cluster.name) -}}
 {{- fail "cluster.name must be a DNS label of at most 40 characters" -}}
 {{- end -}}
 
+{{- /* --- peers and quorum */ -}}
 {{- if or (lt $total 1) (gt $total 255) -}}
 {{- fail "cluster.peers must list between 1 and 255 peers" -}}
 {{- end -}}
@@ -24,11 +44,24 @@
 {{- if or (lt $threshold 1) (gt $threshold $total) -}}
 {{- fail (printf "cluster.threshold must be between 1 and %d" $total) -}}
 {{- end -}}
-{{- if and (eq $threshold 1) (gt $total 1) -}}
-{{- fail "cluster.threshold 1 is mono mode and needs exactly one peer" -}}
+{{- if eq $setup "solo" -}}
+{{- if or (ne $total 1) (ne $threshold 1) -}}
+{{- fail "setup solo is 1-of-1: list exactly one peer in cluster.peers and set cluster.threshold to 1" -}}
 {{- end -}}
-{{- if and (eq $total 1) (ne $tier "sandbox") -}}
-{{- fail (printf "tier %s needs a threshold cluster; a single peer is allowed only in the sandbox tier" $tier) -}}
+{{- else -}}
+{{- if or (lt $threshold 2) (ge $threshold $total) -}}
+{{- fail (printf "setup %s needs 1 < cluster.threshold < peers, for example 2 of 3. A lost peer is recovered from threshold other peers, so threshold must stay below the peer count. Use setup solo for a single keeper" $setup) -}}
+{{- end -}}
+{{- end -}}
+{{- range .Values.cluster.initiators -}}
+{{- if or (lt (int .) 1) (gt (int .) $total) -}}
+{{- fail (printf "cluster.initiators contains %v, which is not a peer id in cluster.peers" .) -}}
+{{- end -}}
+{{- end -}}
+{{- $initiators := list -}}
+{{- range .Values.cluster.initiators }}{{ $initiators = append $initiators (int .) }}{{ end -}}
+{{- if and $initiators (not (has 1 $initiators)) -}}
+{{- fail "cluster.initiators must contain peer 1: it orders approver registry changes, which fail on every keeper when peer 1 cannot start them" -}}
 {{- end -}}
 
 {{- range .Values.localPeers -}}
@@ -36,69 +69,279 @@
 {{- fail (printf "localPeers contains %v, which is not a peer id in cluster.peers" .) -}}
 {{- end -}}
 {{- end -}}
-{{- range $model.remote -}}
-{{- if not (hasPrefix "https://" .internalUrl) -}}
-{{- fail (printf "cluster.peers[%d] is installed elsewhere and needs an https internalUrl" (sub (int .id) 1)) -}}
-{{- end -}}
-{{- end -}}
-
 {{- $shamir := .Values.seal.shamir -}}
 {{- if or (lt (int $shamir.threshold) 1) (gt (int $shamir.threshold) (int $shamir.total)) (gt (int $shamir.total) 255) -}}
 {{- fail "seal.shamir needs 1 <= threshold <= total <= 255" -}}
 {{- end -}}
-{{- if and (ne $tier "sandbox") (lt (int $shamir.threshold) 2) -}}
-{{- fail (printf "tier %s needs seal.shamir.threshold of at least 2: one custodian must not unseal a peer alone" $tier) -}}
-{{- end -}}
-
-{{- $jwt := .Values.auth.jwt -}}
-{{- if or (empty $jwt.issuer) (empty $jwt.jwksUrl) (empty $jwt.audience) -}}
-{{- fail "auth.jwt.issuer, auth.jwt.jwksUrl and auth.jwt.audience are required" -}}
-{{- end -}}
-{{- if not (hasPrefix "https://" $jwt.jwksUrl) -}}
-{{- fail "auth.jwt.jwksUrl must use https" -}}
-{{- end -}}
-{{- if not (has $jwt.preset (list "auth0" "entra" "keycloak" "cognito" "custom")) -}}
-{{- fail "auth.jwt.preset must be auth0, entra, keycloak, cognito or custom" -}}
-{{- end -}}
-{{- if and (eq $jwt.preset "keycloak") (empty $jwt.claims) (empty $jwt.keycloakClient) -}}
-{{- fail "auth.jwt.keycloakClient is required by the keycloak preset" -}}
-{{- end -}}
-{{- if and .Values.webauthn.enabled (or (empty .Values.webauthn.rpId) (empty .Values.webauthn.origins)) -}}
-{{- fail "webauthn.rpId and webauthn.origins are required when webauthn is enabled" -}}
+{{- if and (not $evaluation) (lt (int $shamir.threshold) 2) -}}
+{{- fail "seal.shamir.threshold must be at least 2: one custodian must not unseal a peer alone. Only an evaluation install may use 1" -}}
 {{- end -}}
 {{- if not (has .Values.publicTls.mode (list "self" "secret")) -}}
 {{- fail "publicTls.mode must be self or secret" -}}
 {{- end -}}
 
-{{- if ne $tier "sandbox" -}}
+{{- if eq $setup "cluster" -}}
+{{- if $model.remote -}}
+{{- fail "setup cluster installs every peer in this release: leave localPeers empty. Peers split between parties are setup federation" -}}
+{{- end -}}
+{{- end -}}
+
+{{- if eq $setup "federation" -}}
+{{- if ge (len $model.local) $threshold -}}
+{{- fail (printf "setup federation: this release installs %d peers, enough to reach threshold %d inside one party. Install at most %d peers here and the rest in the other parties' clusters or accounts" (len $model.local) $threshold (sub $threshold 1)) -}}
+{{- end -}}
+{{- if empty .Values.bootToken.existingSecret -}}
+{{- fail "setup federation needs bootToken.existingSecret holding the token shared by every peer of every party" -}}
+{{- end -}}
+{{- if empty .Values.hub.oci.existingSecret -}}
+{{- fail "setup federation needs hub.oci.existingSecret: every party's keepers read authorities from every party's Hub with the same credentials" -}}
+{{- end -}}
+{{- if and (not $evaluation) (empty .Values.hub.oci.host) -}}
+{{- fail "setup federation needs hub.oci.host: other parties' peers pull authorities from this Hub through a public host" -}}
+{{- end -}}
+{{- end -}}
+
+{{- /* --- trust and identity providers */ -}}
+{{- if and .Values.trust.caBundle (not (contains "-----BEGIN CERTIFICATE-----" .Values.trust.caBundle)) -}}
+{{- fail "trust.caBundle must contain PEM certificates" -}}
+{{- end -}}
+{{- $issuerModel := include "tkeeper.issuers" . | fromJson -}}
+{{- $issuers := $issuerModel.issuers -}}
+{{- if empty $issuers -}}
+{{- fail "no identity provider: set keycloak.enabled for the bundled Keycloak, or list your provider in auth.issuers" -}}
+{{- end -}}
+{{- $bundledEntries := 0 -}}
+{{- range .Values.auth.issuers }}{{ if .bundled }}{{ $bundledEntries = add1 $bundledEntries }}{{ end }}{{ end -}}
+{{- if and (gt $bundledEntries 0) (not .Values.keycloak.enabled) -}}
+{{- fail "auth.issuers has an entry with bundled: true, but keycloak.enabled is false" -}}
+{{- end -}}
+{{- if gt $bundledEntries 1 -}}
+{{- fail "auth.issuers may mark only one entry bundled: true" -}}
+{{- end -}}
+{{- $hubEntries := 0 -}}
+{{- range $issuers }}{{ if .hub }}{{ $hubEntries = add1 $hubEntries }}{{ end }}{{ end -}}
+{{- if ne $hubEntries 1 -}}
+{{- fail (printf "auth.hubIssuer %q is not one of the issuers in auth.issuers" $issuerModel.hubIssuer) -}}
+{{- end -}}
+{{- if and .Values.keycloak.enabled .Values.auth.hubIssuer -}}
+{{- range $issuers }}{{ if and .hub (not .bundled) -}}
+{{- fail "with keycloak.enabled, people sign in to this Hub with the bundled Keycloak: leave auth.hubIssuer empty" -}}
+{{- end }}{{ end -}}
+{{- end -}}
+{{- $seenIssuers := list -}}
+{{- $prefixes := list -}}
+{{- range $index, $entry := $issuers -}}
+{{- $where := .where -}}
+{{- if not .bundled -}}
+{{- if not (hasPrefix "https://" .issuer) -}}
+{{- fail (printf "%s.issuer must be an https URL" $where) -}}
+{{- end -}}
+{{- if not (hasPrefix "https://" .jwksUrl) -}}
+{{- fail (printf "%s.jwksUrl is required and must use https" $where) -}}
+{{- end -}}
+{{- if not (hasPrefix "https://" .discoveryUrl) -}}
+{{- fail (printf "%s.discoveryUrl must use https" $where) -}}
+{{- end -}}
+{{- if not (has .preset (list "auth0" "entra" "keycloak" "cognito" "custom")) -}}
+{{- fail (printf "%s.preset must be auth0, entra, keycloak, cognito or custom" $where) -}}
+{{- end -}}
+{{- if and (eq .preset "keycloak") (empty .keycloakClient) (not (hasKey .claims "permissions")) -}}
+{{- fail (printf "%s.keycloakClient is required by the keycloak preset" $where) -}}
+{{- end -}}
+{{- end -}}
+{{- if has .issuer $seenIssuers -}}
+{{- fail (printf "%s repeats issuer %s: each issuer is listed once" $where .issuer) -}}
+{{- end -}}
+{{- $seenIssuers = append $seenIssuers .issuer -}}
+{{- if not .first -}}
+{{- if not (regexMatch "^[^\\s]{1,128}$" .subjectPrefix) -}}
+{{- fail (printf "%s needs a subjectPrefix of 1 to 128 characters without spaces: subjects from different issuers must not collide" $where) -}}
+{{- end -}}
+{{- if empty .limit -}}
+{{- fail (printf "%s needs a permission limit: every issuer after the first may grant only what its limit allows" $where) -}}
+{{- end -}}
+{{- end -}}
+{{- range .limit -}}
+{{- if not (regexMatch "^-?tkeeper\\." .) -}}
+{{- fail (printf "%s.limit entries are permission patterns starting with tkeeper., got %q" $where .) -}}
+{{- end -}}
+{{- end -}}
+{{- with .subjectPrefix -}}
+{{- $prefix := . -}}
+{{- range $prefixes -}}
+{{- if or (hasPrefix . $prefix) (hasPrefix $prefix .) -}}
+{{- fail (printf "subject prefixes %q and %q overlap: no prefix may start another" . $prefix) -}}
+{{- end -}}
+{{- end -}}
+{{- $prefixes = append $prefixes $prefix -}}
+{{- end -}}
+{{- end -}}
+
+{{- /* --- Hub, Keycloak and the edge */ -}}
+{{- if and .Values.hub.host (not (regexMatch $hostPattern .Values.hub.host)) -}}
+{{- fail "hub.host must be a DNS name such as hub.acme.example, without a scheme or path" -}}
+{{- end -}}
+{{- if and .Values.hub.oci.host (not (regexMatch $hostPattern .Values.hub.oci.host)) -}}
+{{- fail "hub.oci.host must be a DNS name such as oci.acme.example, without a scheme or path" -}}
+{{- end -}}
+{{- if and .Values.keycloak.host (not (regexMatch $hostPattern .Values.keycloak.host)) -}}
+{{- fail "keycloak.host must be a DNS name such as sso.acme.example, without a scheme or path" -}}
+{{- end -}}
+{{- if and .Values.keycloak.enabled .Values.keycloak.host (not .Values.hub.host) -}}
+{{- fail "keycloak.host needs hub.host: the Hub sign-in redirects to the public Hub origin" -}}
+{{- end -}}
+{{- if lt (int .Values.hub.replicas) 1 -}}
+{{- fail "hub.replicas must be at least 1" -}}
+{{- end -}}
+{{- with .Values.hub.database.url -}}
+{{- if not (hasPrefix "jdbc:postgresql://" .) -}}
+{{- fail "hub.database.url must be a jdbc:postgresql:// URL" -}}
+{{- end -}}
+{{- if empty $.Values.hub.database.existingSecret -}}
+{{- fail "hub.database.existingSecret with username and password is required with hub.database.url" -}}
+{{- end -}}
+{{- end -}}
+{{- if not (has .Values.edge.type (list "gateway" "ingress" "none")) -}}
+{{- fail "edge.type must be gateway, ingress or none" -}}
+{{- end -}}
+{{- if and .Values.hub.host (eq .Values.edge.type "gateway") (empty .Values.edge.gateway.parentRefs) -}}
+{{- fail "edge.gateway.parentRefs must name the Gateway that serves hub.host" -}}
+{{- end -}}
+{{- if and .Values.hub.host (eq .Values.edge.type "gateway") (lookup "v1" "Namespace" "" "kube-system") -}}
+{{- range list "HTTPRoute" "BackendTLSPolicy" -}}
+{{- if not ($.Capabilities.APIVersions.Has (printf "gateway.networking.k8s.io/v1/%s" .)) -}}
+{{- fail (printf "edge.type gateway needs Gateway API v1.4 or later in the cluster, but %s v1 is not installed. Install the standard Gateway API CRDs and a controller that supports BackendTLSPolicy, or use edge.type ingress" .) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.hub.host (eq .Values.edge.type "ingress") (empty .Values.edge.ingress.tlsSecretName) -}}
+{{- fail "edge.ingress.tlsSecretName must name the kubernetes.io/tls Secret for hub.host" -}}
+{{- end -}}
+
+{{- /* --- hardening that only an evaluation install may skip */ -}}
+{{- if not $evaluation -}}
 {{- if not .Values.scheduling.dedicatedPool.enabled -}}
-{{- fail (printf "tier %s needs scheduling.dedicatedPool: a node pool without automatic upgrades, so peers are not restarted and left sealed" $tier) -}}
+{{- fail "scheduling.dedicatedPool is required: a node pool without automatic upgrades, so peers are not restarted and left sealed. Only an evaluation install may skip it" -}}
 {{- end -}}
 {{- if empty .Values.scheduling.dedicatedPool.nodeSelector -}}
 {{- fail "scheduling.dedicatedPool.nodeSelector must select the keeper node pool" -}}
 {{- end -}}
 {{- if ne .Values.scheduling.nodeSpread "required" -}}
-{{- fail (printf "tier %s needs scheduling.nodeSpread=required: one node failure must not take several peers" $tier) -}}
+{{- fail "scheduling.nodeSpread must be required: one node failure must not take several peers. Only an evaluation install may relax it" -}}
 {{- end -}}
 {{- if not .Values.scheduling.avoidSpot -}}
-{{- fail (printf "tier %s needs scheduling.avoidSpot: spot capacity is reclaimed without notice" $tier) -}}
+{{- fail "scheduling.avoidSpot is required: spot capacity is reclaimed without notice. Only an evaluation install may turn it off" -}}
 {{- end -}}
 {{- if not (and .Values.disruption.blockEviction .Values.disruption.doNotDisrupt) -}}
-{{- fail (printf "tier %s needs disruption.blockEviction and disruption.doNotDisrupt" $tier) -}}
+{{- fail "disruption.blockEviction and disruption.doNotDisrupt are required. Only an evaluation install may turn them off" -}}
 {{- end -}}
 {{- if not .Values.networkPolicy.enabled -}}
-{{- fail (printf "tier %s needs networkPolicy.enabled" $tier) -}}
+{{- fail "networkPolicy.enabled is required. Only an evaluation install may turn it off" -}}
+{{- end -}}
+{{- if empty .Values.hub.host -}}
+{{- fail "hub.host is required: people, agents and approver passkeys reach Hub through it. Only an evaluation install may use kubectl port-forward instead" -}}
+{{- end -}}
+{{- if and .Values.keycloak.enabled (empty .Values.keycloak.host) -}}
+{{- fail "keycloak.host is required with the bundled Keycloak: people sign in there. Only an evaluation install may use kubectl port-forward instead" -}}
 {{- end -}}
 {{- end -}}
 
-{{- if eq $tier "production" -}}
-{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" .Values.image.digest) -}}
-{{- fail "tier production needs image.digest (sha256:...): a tag can be moved by anyone who can push to the registry" -}}
+{{- if ne .Values.hub.image.backend.tag .Values.hub.image.frontend.tag -}}
+{{- fail "Hub backend and frontend must use the same release tag" -}}
 {{- end -}}
-{{- if empty .Values.bootToken.existingSecret -}}
-{{- fail "tier production needs bootToken.existingSecret holding the token shared by every peer" -}}
+{{- if .Values.recoveryPeers -}}
+{{- if or (eq $setup "solo") (not .Release.IsUpgrade) -}}
+{{- fail "recoveryPeers is only for maintenance upgrades of threshold deployments" -}}
 {{- end -}}
-{{- if ge (len $model.local) $threshold -}}
-{{- fail (printf "tier production: this release installs %d peers, enough to reach threshold %d inside one admin domain. Install at most %d peers here and the rest in other clusters or accounts" (len $model.local) $threshold (sub $threshold 1)) -}}
+{{- range .Values.recoveryPeers -}}
+{{- if or (gt (int .) $total) (not (index $model.peers (int (sub . 1))).local) -}}
+{{- fail "recoveryPeers must contain only local peer IDs" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- range $peer := $model.remote -}}
+{{- $entry := index $.Values.cluster.peers (int (sub $peer.id 1)) -}}
+{{- if not (and $entry.internalUrl $entry.publicUrl) -}}
+{{- fail (printf "remote peer %d needs explicit internalUrl and publicUrl" (int $peer.id)) -}}
+{{- end -}}
+{{- if and $entry.certificate (not $entry.spkiSha256) -}}
+{{- fail (printf "verify and record spkiSha256 for remote peer %d" (int $peer.id)) -}}
+{{- end -}}
+{{- end -}}
+{{- range $peer := $model.peers -}}
+{{- range $url := list $peer.internalUrl $peer.publicUrl -}}
+{{- if or (not (regexMatch "^https://[a-zA-Z0-9.-]+(:[1-9][0-9]{0,4})?$" $url)) (gt (int (last (splitList ":" $url))) 65535) -}}
+{{- fail (printf "peer %d needs an HTTPS origin without a path" (int $peer.id)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- range $peer := $model.local -}}
+{{- range $api := list $peer.internal $peer.public -}}
+{{- with $api.service -}}
+{{- if and (eq .type "LoadBalancer") (empty .loadBalancerSourceRanges) (not $evaluation) -}}
+{{- fail (printf "peer %d LoadBalancer needs loadBalancerSourceRanges" (int $peer.id)) -}}
+{{- end -}}
+{{- if and .loadBalancerSourceRanges (ne .type "LoadBalancer") -}}
+{{- fail "loadBalancerSourceRanges requires a LoadBalancer" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if and $model.remote .Values.networkPolicy.enabled (empty .Values.networkPolicy.egress.remotePeers) -}}
+{{- fail "set networkPolicy.egress.remotePeers to the other parties' addresses" -}}
+{{- end -}}
+
+{{- if or (hasKey .Values.scheduling.extraAffinity "podAntiAffinity") (and .Values.scheduling.avoidSpot (hasKey .Values.scheduling.extraAffinity "nodeAffinity")) -}}
+{{- fail "scheduling.extraAffinity cannot replace peer placement rules" -}}
+{{- end -}}
+{{- range $key, $_ := .Values.podLabels -}}
+{{- if or (hasPrefix "tkeeper.org/" $key) (hasPrefix "app.kubernetes.io/" $key) -}}
+{{- fail (printf "podLabels cannot override reserved label %s" $key) -}}
+{{- end -}}
+{{- end -}}
+{{- range $key := list "cluster-autoscaler.kubernetes.io/safe-to-evict" "karpenter.sh/do-not-disrupt" "tkeeper.org/config-checksum" -}}
+{{- if hasKey $.Values.podAnnotations $key -}}
+{{- fail (printf "podAnnotations cannot override %s" $key) -}}
+{{- end -}}
+{{- end -}}
+{{- if not $evaluation -}}
+{{- if empty .Values.storage.className -}}
+{{- fail "storage.className must select a persistent storage class with reclaimPolicy Retain" -}}
+{{- end -}}
+{{- if not (and (eq (len .Values.storage.accessModes) 1) (has (first .Values.storage.accessModes) (list "ReadWriteOnce" "ReadWriteOncePod"))) -}}
+{{- fail "storage.accessModes must select ReadWriteOnce or ReadWriteOncePod" -}}
+{{- end -}}
+{{- if lt (int .Values.disruption.terminationGracePeriodSeconds) 30 -}}
+{{- fail "allow at least 30 seconds for Keeper shutdown" -}}
+{{- end -}}
+{{- range $resource := list "cpu" "memory" -}}
+{{- $request := get $.Values.resources.requests $resource -}}
+{{- if or (empty $request) (ne (toString $request) (toString (get $.Values.resources.limits $resource))) -}}
+{{- fail (printf "set equal Keeper requests and limits for %s to retain Guaranteed QoS" $resource) -}}
+{{- end -}}
+{{- end -}}
+{{- with .Values.hub.database.url -}}
+{{- if or (not (regexMatch "[?&]sslmode=verify-full(&|$)" .)) (ne (len (regexFindAll "[?&]sslmode=" . -1)) 1) -}}
+{{- fail "hub.database.url requires sslmode=verify-full" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- $refresh := include "tkeeper.milliseconds" .Values.auth.refresh | int -}}
+{{- $age := include "tkeeper.milliseconds" .Values.auth.jwksMaxAge | int -}}
+{{- if or (le $age $refresh) (gt $age 604800000) -}}
+{{- fail "auth.jwksMaxAge must exceed auth.refresh and be at most 7d" -}}
+{{- end -}}
+
+{{- if eq .Values.storage.createFor "oke" -}}
+{{- $sizes := dict "storage.size" .Values.storage.size -}}
+{{- if and (eq (include "tkeeper.bundledPostgres" .) "true") (or (not .Values.postgres.storage.className) (eq .Values.postgres.storage.className .Values.storage.className)) -}}
+{{- $_ := set $sizes "postgres.storage.size" .Values.postgres.storage.size -}}
+{{- end -}}
+{{- range $setting, $size := $sizes -}}
+{{- if not (regexMatch "^([5-9][0-9]|[1-9][0-9]{2,})Gi$|^[1-9][0-9]*Ti$" (toString $size)) -}}
+{{- fail (printf "set %s to at least 50Gi for OKE, in whole Gi or Ti" $setting) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}

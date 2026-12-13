@@ -2,7 +2,7 @@
 {{- $root := . -}}
 {{- $name := printf "%s-preflight" .Values.cluster.name -}}
 {{- $peersJson := list -}}
-{{- range $model.local }}{{ $peersJson = append $peersJson (dict "id" (int .id) "namespace" .namespace "fullname" .fullname) }}{{ end -}}
+{{- range $model.local }}{{ $peersJson = append $peersJson (dict "id" (int .id) "namespace" .namespace "fullname" .fullname "pin" .spkiSha256) }}{{ end -}}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -66,6 +66,33 @@ subjects:
     name: {{ $name }}
     namespace: {{ $root.Release.Namespace }}
 {{- end }}
+{{- if eq (include "tkeeper.bundledPostgres" .) "true" }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-postgres
+  namespace: {{ .Release.Namespace }}
+rules:
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    resourceNames: [data-{{ include "tkeeper.postgresName" . }}-0]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-postgres
+  namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}-postgres
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
 {{- if .Values.preflight.clusterRead }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -78,8 +105,8 @@ rules:
   - apiGroups: [""]
     resources: [nodes]
     verbs: [get]
-  - apiGroups: [storage.k8s.io]
-    resources: [storageclasses]
+  - apiGroups: [""]
+    resources: [persistentvolumes]
     verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -118,31 +145,46 @@ spec:
     {{- toYaml . | nindent 4 }}
   {{- end }}
   securityContext:
-    runAsNonRoot: true
-    runAsUser: 185
-    runAsGroup: 185
-    seccompProfile:
-      type: RuntimeDefault
+    {{- include "tkeeper.podSecurityContext" (dict "root" . "uid" 185 "gid" 185) | nindent 4 }}
   containers:
     - name: preflight
-      image: {{ include "tkeeper.image" . }}
-      imagePullPolicy: {{ .Values.image.pullPolicy }}
-      command: ["/usr/bin/python3", "-I", "/etc/tkeeper/preflight/preflight.py"]
+      image: {{ include "tkeeper.imageRef" (dict "root" . "field" "toolsImage" "image" .Values.toolsImage) }}
+      imagePullPolicy: {{ .Values.toolsImage.pullPolicy }}
+      command: ["python3", "-I", "/etc/tkeeper/preflight/preflight.py"]
       env:
-        - { name: TIER, value: {{ .Values.tier | quote }} }
+        - { name: EXCLUDED_NODES, value: {{ .Files.Get "files/excluded-nodes.json" | fromJson | toJson | quote }} }
+        - { name: EVALUATION, value: {{ .Values.evaluation | quote }} }
         - { name: CLUSTER_READ, value: {{ .Values.preflight.clusterRead | quote }} }
         - { name: PUBLIC_TLS_MODE, value: {{ .Values.publicTls.mode | quote }} }
         - { name: PEERS_JSON, value: {{ $peersJson | toJson | quote }} }
+        - { name: HUB_URL, value: {{ printf "https://%s:8443" (include "tkeeper.hubService" .) | quote }} }
+        {{- if eq (include "tkeeper.bundledPostgres" .) "true" }}
+        - { name: NAMESPACE, value: {{ .Release.Namespace | quote }} }
+        - { name: POSTGRES_HOST, value: {{ include "tkeeper.postgresService" . | quote }} }
+        {{- end }}
+        {{- if .Values.keycloak.enabled }}
+        {{- range (include "tkeeper.issuers" . | fromJson).issuers }}{{ if .bundled }}
+        - { name: KEYCLOAK_URL, value: {{ .discoveryUrl | quote }} }
+        - { name: KEYCLOAK_ISSUER, value: {{ .issuer | quote }} }
+        {{- end }}{{ end }}
+        {{- end }}
       securityContext:
-        allowPrivilegeEscalation: false
-        readOnlyRootFilesystem: true
-        capabilities:
-          drop: [ALL]
+        {{- include "tkeeper.containerSecurityContext" . | nindent 8 }}
       resources:
         requests: { cpu: 50m, memory: 128Mi }
         limits: { cpu: 500m, memory: 128Mi }
       volumeMounts:
         - { name: scripts, mountPath: /etc/tkeeper/preflight, readOnly: true }
+        {{- if .Values.trust.caBundle }}
+        - { name: extra, mountPath: /etc/tkeeper/extra, readOnly: true }
+        {{- end }}
+        - { name: trust, mountPath: /etc/tkeeper/trust, readOnly: true }
   volumes:
     - name: scripts
       configMap: { name: {{ $name }} }
+    {{- if .Values.trust.caBundle }}
+    - name: extra
+      configMap: { name: {{ .Values.cluster.name }}-trust }
+    {{- end }}
+    - name: trust
+      configMap: { name: {{ include "tkeeper.internalTrustName" . }} }

@@ -5,7 +5,7 @@
 {{- $priorityClassName := include "tkeeper.priorityClassName" . -}}
 {{- $peersJson := list -}}
 {{- range $model.peers }}
-{{- $peersJson = append $peersJson (dict "id" (int .id) "fullname" .fullname "namespace" .namespace "local" .local "internalUrl" .internalUrl "spkiSha256" .spkiSha256) -}}
+{{- $peersJson = append $peersJson (dict "id" (int .id) "fullname" .fullname "namespace" .namespace "local" .local "internalUrl" .internalUrl "spkiSha256" .spkiSha256 "initiator" .initiator) -}}
 {{- end -}}
 {{- range $peer := $model.local }}
 {{- $selector := include "tkeeper.peerSelector" (dict "root" $root "peer" $peer) }}
@@ -58,13 +58,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       securityContext:
-        runAsNonRoot: true
-        runAsUser: 185
-        runAsGroup: 185
-        fsGroup: 185
-        fsGroupChangePolicy: OnRootMismatch
-        seccompProfile:
-          type: RuntimeDefault
+        {{- include "tkeeper.podSecurityContext" (dict "root" $root "uid" 185 "gid" 185) | nindent 8 }}
       {{- if $root.Values.scheduling.dedicatedPool.enabled }}
       nodeSelector:
         {{- toYaml $root.Values.scheduling.dedicatedPool.nodeSelector | nindent 8 }}
@@ -79,14 +73,14 @@ spec:
           requiredDuringSchedulingIgnoredDuringExecution:
             nodeSelectorTerms:
               - matchExpressions:
-                  - { key: cloud.google.com/gke-spot, operator: DoesNotExist }
-                  - { key: cloud.google.com/gke-preemptible, operator: DoesNotExist }
-                  - { key: eks.amazonaws.com/capacityType, operator: NotIn, values: [SPOT] }
-                  - { key: karpenter.sh/capacity-type, operator: NotIn, values: [spot] }
-                  - { key: kubernetes.azure.com/scalesetpriority, operator: NotIn, values: [spot] }
+                  {{- range $key, $value := $root.Files.Get "files/excluded-nodes.json" | fromJson }}
+                  - { key: {{ $key | quote }}, operator: NotIn, values: [{{ $value | quote }}] }
+                  {{- end }}
         {{- end }}
         podAntiAffinity:
-          {{- $spreadTerm := dict "labelSelector" (dict "matchLabels" (dict "app.kubernetes.io/name" "tkeeper" "tkeeper.org/cluster" $root.Values.cluster.name)) "namespaceSelector" dict -}}
+          {{- $labels := dict "app.kubernetes.io/name" "tkeeper" "tkeeper.org/cluster" $root.Values.cluster.name -}}
+          {{- $peers := dict "matchLabels" $labels "matchExpressions" (list (dict "key" "tkeeper.org/peer" "operator" "Exists")) -}}
+          {{- $spreadTerm := dict "labelSelector" $peers "namespaces" (include "tkeeper.peerNamespaces" $root | fromJsonArray) -}}
           {{- $required := list -}}
           {{- $preferred := list -}}
           {{- range $key, $mode := dict "kubernetes.io/hostname" $root.Values.scheduling.nodeSpread "topology.kubernetes.io/zone" $root.Values.scheduling.zoneSpread -}}
@@ -106,9 +100,9 @@ spec:
         {{- end }}
       initContainers:
         - name: identity
-          image: {{ $image }}
-          imagePullPolicy: {{ $root.Values.image.pullPolicy }}
-          command: ["/usr/bin/python3", "-I", "/etc/tkeeper/init/peer-init.py"]
+          image: {{ include "tkeeper.imageRef" (dict "root" $root "field" "toolsImage" "image" $root.Values.toolsImage) }}
+          imagePullPolicy: {{ $root.Values.toolsImage.pullPolicy }}
+          command: ["python3", "-I", "/etc/tkeeper/init/peer-init.py"]
           env:
             - { name: PEER_ID, value: {{ $peer.id | quote }} }
             - { name: PEER_NAMESPACE, value: {{ $peer.namespace | quote }} }
@@ -118,17 +112,12 @@ spec:
             - { name: PEERS_JSON, value: {{ $peersJson | toJson | quote }} }
             - { name: PUBLIC_TLS_MODE, value: {{ $root.Values.publicTls.mode | quote }} }
             - { name: PUBLIC_TLS_REFRESH, value: {{ $root.Values.publicTls.refreshEvery | quote }} }
-            {{- if $root.Values.auth.jwt.caBundle }}
-            - { name: JWKS_CA_FILE, value: /etc/tkeeper/jwks-ca/ca.pem }
-            {{- end }}
+            - { name: HOME, value: /tmp }
           securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: [ALL]
+            {{- include "tkeeper.containerSecurityContext" $root | nindent 12 }}
           resources:
             requests: { cpu: 100m, memory: 256Mi }
-            limits: { cpu: 500m, memory: 256Mi }
+            limits: { cpu: 100m, memory: 256Mi }
           volumeMounts:
             - { name: data, mountPath: /var/lib/tkeeper }
             - { name: runtime, mountPath: /run/tkeeper }
@@ -136,33 +125,26 @@ spec:
             - { name: init-scripts, mountPath: /etc/tkeeper/init, readOnly: true }
             - { name: remote-peers, mountPath: /etc/tkeeper/remote, readOnly: true }
             - { name: kube-api, mountPath: /var/run/secrets/tkeeper, readOnly: true }
-            {{- if $root.Values.auth.jwt.caBundle }}
-            - { name: jwks-ca, mountPath: /etc/tkeeper/jwks-ca, readOnly: true }
-            {{- end }}
+        {{- if $root.Values.keycloak.enabled }}
+        {{- include "tkeeper.waitService" (dict "root" $root "keycloak" true) | nindent 8 }}
+        {{- end }}
       containers:
         - name: keeper
-          image: {{ $image }}
+          image: {{ if $peer.recovery }}{{ include "tkeeper.recoveryImage" $root }}{{ else }}{{ $image }}{{ end }}
           imagePullPolicy: {{ $root.Values.image.pullPolicy }}
           env:
             - { name: KEEPER_CONFIG_LOCATION, value: "/run/tkeeper/runtime.conf,/etc/tkeeper/config/application.conf" }
-            - { name: KEEPER_COORDINATOR_ENABLED, value: {{ $peer.coordinator | quote }} }
+            - { name: KEEPER_COORDINATOR_ENABLED, value: {{ $peer.initiator | quote }} }
             - { name: JAVA_MAX_MEM_RATIO, value: {{ $root.Values.jvm.maxRamPercentage | quote }} }
             - name: KEEPER_BOOT_TOKEN
               valueFrom:
                 secretKeyRef:
                   name: {{ include "tkeeper.bootSecretName" $root }}
                   key: {{ $root.Values.bootToken.key }}
-            {{- if $root.Values.auth.jwt.caBundle }}
-            - { name: KEEPER_JAVA_TRUST_STORE, value: /run/tkeeper/jvm-trust.p12 }
-            - { name: KEEPER_JAVA_TRUST_STORE_TYPE, value: PKCS12 }
-            - { name: KEEPER_JAVA_TRUST_STORE_PASSWORD, value: tkeeper-public-trust }
-            {{- end }}
-            {{- with $root.Values.oras.existingSecret }}
             - name: TKEEPER_ORAS_USERNAME
-              valueFrom: { secretKeyRef: { name: {{ . }}, key: username } }
+              valueFrom: { secretKeyRef: { name: {{ include "tkeeper.ociSecretName" $root }}, key: username } }
             - name: TKEEPER_ORAS_PASSWORD
-              valueFrom: { secretKeyRef: { name: {{ . }}, key: password } }
-            {{- end }}
+              valueFrom: { secretKeyRef: { name: {{ include "tkeeper.ociSecretName" $root }}, key: password } }
           ports:
             - { name: https, containerPort: 8080 }
             {{- if not $mono }}
@@ -170,24 +152,22 @@ spec:
             {{- end }}
           # Liveness stays green while the peer is sealed, so a sealed peer is never restarted.
           startupProbe:
-            httpGet: { path: /v1/keeper/system/health, port: https, scheme: HTTPS }
+            httpGet: { path: /healthz, port: https, scheme: HTTPS }
             periodSeconds: 5
+            timeoutSeconds: 5
             failureThreshold: 60
           livenessProbe:
-            httpGet: { path: /v1/keeper/system/health, port: https, scheme: HTTPS }
+            httpGet: { path: /healthz, port: https, scheme: HTTPS }
             periodSeconds: 20
             timeoutSeconds: 5
             failureThreshold: 6
           # Ready only when initialized and unsealed.
           readinessProbe:
-            httpGet: { path: /v1/keeper/system/ready, port: https, scheme: HTTPS }
+            httpGet: { path: /readyz, port: https, scheme: HTTPS }
             periodSeconds: 10
             timeoutSeconds: 5
           securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: [ALL]
+            {{- include "tkeeper.containerSecurityContext" $root | nindent 12 }}
           resources:
             {{- toYaml $root.Values.resources | nindent 12 }}
           volumeMounts:
@@ -195,6 +175,11 @@ spec:
             - { name: runtime, mountPath: /run/tkeeper, readOnly: true }
             - { name: tmp, mountPath: /tmp }
             - { name: config, mountPath: /etc/tkeeper/config/application.conf, subPath: application.conf, readOnly: true }
+            # Directory mounts, so keepers pick up renewed certificates without a restart.
+            - { name: internal-trust, mountPath: /etc/tkeeper/trust/internal, readOnly: true }
+            {{- if $root.Values.trust.caBundle }}
+            - { name: extra-trust, mountPath: /etc/tkeeper/trust/extra, readOnly: true }
+            {{- end }}
             {{- if eq $root.Values.publicTls.mode "secret" }}
             - { name: public-tls, mountPath: /etc/tkeeper/public-tls, readOnly: true }
             {{- end }}
@@ -219,9 +204,11 @@ spec:
             sources:
               - serviceAccountToken: { path: token, expirationSeconds: 600 }
               - configMap: { name: kube-root-ca.crt, items: [{ key: ca.crt, path: ca.crt }] }
-        {{- if $root.Values.auth.jwt.caBundle }}
-        - name: jwks-ca
-          configMap: { name: {{ $peer.fullname }}-jwks-ca }
+        - name: internal-trust
+          configMap: { name: {{ include "tkeeper.internalTrustName" $root }} }
+        {{- if $root.Values.trust.caBundle }}
+        - name: extra-trust
+          configMap: { name: {{ $root.Values.cluster.name }}-trust }
         {{- end }}
         {{- if eq $root.Values.publicTls.mode "secret" }}
         - name: public-tls
@@ -302,6 +289,10 @@ metadata:
   {{- end }}
 spec:
   type: {{ ($peer.public.service | default dict).type | default "ClusterIP" }}
+  {{- with ($peer.public.service | default dict).loadBalancerSourceRanges }}
+  loadBalancerSourceRanges:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   publishNotReadyAddresses: true
   selector:
     {{- $selector | nindent 4 }}
@@ -310,7 +301,7 @@ spec:
 {{- if $root.Values.disruption.blockEviction }}
 ---
 # minAvailable 1 on a single-replica peer: voluntary evictions of a ready (unsealed) peer are refused,
-# so node drains wait for the operator. A sealed peer can still be evicted.
+# so node drains wait for the operator even during a transient readiness failure.
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
@@ -320,7 +311,7 @@ metadata:
     {{- include "tkeeper.peerLabels" (dict "root" $root "peer" $peer) | nindent 4 }}
 spec:
   minAvailable: 1
-  unhealthyPodEvictionPolicy: AlwaysAllow
+  unhealthyPodEvictionPolicy: IfHealthyBudget
   selector:
     matchLabels:
       {{- $selector | nindent 6 }}

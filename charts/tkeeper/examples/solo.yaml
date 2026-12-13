@@ -1,0 +1,40 @@
+# Solo setup, 1 of 1: one keeper on a dedicated node pool, Hub behind a Gateway, Auth0 for sign-in.
+# The peer volume holds the only copy of the keys: back it up.
+setup: solo
+edition: ai
+
+cluster:
+  name: acme
+  threshold: 1
+  peers:
+    - id: 1
+
+seal:
+  shamir: { total: 3, threshold: 2 }
+
+auth:
+  issuers:
+    - issuer: https://acme.eu.auth0.com/
+      preset: auth0
+      jwksUrl: https://acme.eu.auth0.com/.well-known/jwks.json
+      audience: tkeeper
+
+hub:
+  host: hub.acme.example
+edge:
+  gateway:
+    parentRefs:
+      - { name: public, namespace: gateway-system, sectionName: https }
+
+storage:
+  className: tkeeper-retain
+
+scheduling:
+  dedicatedPool:
+    enabled: true
+    nodeSelector: { tkeeper.org/pool: keeper }
+    tolerations:
+      - { key: tkeeper.org/dedicated, operator: Equal, value: "true", effect: NoSchedule }
+
+priorityClass:
+  create: true

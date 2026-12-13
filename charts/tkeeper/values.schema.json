@@ -1,0 +1,1104 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "title": "TKeeper chart values",
+  "type": "object",
+  "properties": {
+    "setup": {
+      "type": "string",
+      "enum": [
+        "solo",
+        "cluster",
+        "federation"
+      ],
+      "description": "Who controls the key"
+    },
+    "evaluation": {
+      "type": "boolean",
+      "description": "Trial install. Never hold real keys in it"
+    },
+    "edition": {
+      "type": "string",
+      "enum": [
+        "ai",
+        "digital-assets",
+        "agentic-finance",
+        "pki"
+      ]
+    },
+    "recoveryPeers": {
+      "type": "array",
+      "items": { "type": "integer", "minimum": 1, "maximum": 255 },
+      "uniqueItems": true,
+      "description": "Local peers in recovery mode during maintenance"
+    },
+    "image": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string"
+        },
+        "tag": {
+          "type": "string"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^(sha256:[a-f0-9]{64})?$",
+          "description": "sha256 digest of the image index"
+        },
+        "pullPolicy": {
+          "type": "string",
+          "enum": [
+            "Always",
+            "IfNotPresent",
+            "Never"
+          ]
+        },
+        "pullSecrets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "toolsImage": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tag": {
+          "type": "string",
+          "minLength": 1
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^(sha256:[a-f0-9]{64})?$"
+        },
+        "pullPolicy": {
+          "type": "string",
+          "enum": ["Always", "IfNotPresent", "Never"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "cluster": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z]([-a-z0-9]{0,38}[a-z0-9])?$",
+          "description": "Short name used in resource names"
+        },
+        "threshold": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 255
+        },
+        "peers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 255,
+                "description": "Peer id: 1, 2, 3 and so on, in order"
+              },
+              "namespace": {
+                "type": "string",
+                "description": "Namespace of a local peer. Defaults to the release namespace"
+              },
+              "extraSans": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "DNS names added to the peer certificate"
+              },
+              "internal": {
+                "type": "object",
+                "properties": {
+                  "service": {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "LoadBalancer",
+                          "NodePort",
+                          "ClusterIP"
+                        ]
+                      },
+                      "annotations": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "string"
+                        }
+                      },
+                      "loadBalancerSourceRanges": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "additionalProperties": false
+              },
+              "public": {
+                "type": "object",
+                "properties": {
+                  "service": {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "LoadBalancer",
+                          "NodePort",
+                          "ClusterIP"
+                        ]
+                      },
+                      "annotations": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "string"
+                        }
+                      },
+                      "loadBalancerSourceRanges": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "additionalProperties": false
+              },
+              "internalUrl": {
+                "type": "string",
+                "pattern": "^(https://.+)?$"
+              },
+              "publicUrl": {
+                "type": "string",
+                "pattern": "^(https://.+)?$"
+              },
+              "certificate": {
+                "type": "string",
+                "pattern": "^(\\s*-----BEGIN CERTIFICATE-----[\\s\\S]*-----END CERTIFICATE-----\\s*)?$"
+              },
+              "spkiSha256": {
+                "type": "string",
+                "pattern": "^([A-Za-z0-9+/]{43}=)?$",
+                "description": "Base64 SHA-256 of the certificate's public key"
+              },
+              "coordinator": {
+                "description": "Replaced by cluster.initiators"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 255
+        },
+        "initiators": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 255
+          },
+          "uniqueItems": true,
+          "description": "Peers allowed to start operations. Empty: every peer"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "threshold",
+        "peers"
+      ]
+    },
+    "localPeers": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 255
+      },
+      "uniqueItems": true
+    },
+    "createNamespaces": {
+      "type": "boolean"
+    },
+    "seal": {
+      "type": "object",
+      "properties": {
+        "shamir": {
+          "type": "object",
+          "properties": {
+            "total": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 255
+            },
+            "threshold": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 255
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "total",
+            "threshold"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "shamir"
+      ]
+    },
+    "trust": {
+      "type": "object",
+      "properties": {
+        "caBundle": {
+          "type": "string",
+          "pattern": "^(\\s*-----BEGIN CERTIFICATE-----[\\s\\S]*-----END CERTIFICATE-----\\s*)?$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "auth": {
+      "type": "object",
+      "properties": {
+        "issuers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "issuer": {
+                "type": "string",
+                "description": "Issuer exactly as it appears in tokens"
+              },
+              "bundled": {
+                "type": "boolean",
+                "description": "Stands for the bundled Keycloak, which needs keycloak.enabled"
+              },
+              "preset": {
+                "type": "string",
+                "enum": [
+                  "auth0",
+                  "entra",
+                  "keycloak",
+                  "cognito",
+                  "custom"
+                ]
+              },
+              "jwksUrl": {
+                "type": "string",
+                "pattern": "^(https://.+)?$"
+              },
+              "discoveryUrl": {
+                "type": "string",
+                "pattern": "^(https://.+)?$"
+              },
+              "audience": {
+                "type": "string"
+              },
+              "subjectPrefix": {
+                "type": "string",
+                "maxLength": 128
+              },
+              "limit": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^-?tkeeper\\."
+                },
+                "description": "Ceiling on the permissions this issuer's tokens can grant"
+              },
+              "requiredClaims": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                }
+              },
+              "keycloakClient": {
+                "type": "string"
+              },
+              "cognitoGroupPrefix": {
+                "type": "string"
+              },
+              "claims": {
+                "type": "object"
+              }
+            },
+            "additionalProperties": false
+          },
+          "description": "Identity providers whose tokens keepers and Hub accept"
+        },
+        "hubIssuer": {
+          "type": "string",
+          "description": "Issuer people sign in to this Hub with"
+        },
+        "refresh": {
+          "type": "string",
+          "pattern": "^[0-9]+(ms|s|m|h|d)$"
+        },
+        "jwksMaxAge": {
+          "type": "string",
+          "pattern": "^[0-9]+(ms|s|m|h|d)$",
+          "description": "Maximum time since Keeper last fetched JWKS successfully"
+        },
+        "clockSkew": {
+          "type": "string",
+          "pattern": "^[0-9]+(ms|s|m|h|d)$"
+        },
+        "hubClientId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "jwt": {
+          "description": "Replaced by auth.issuers"
+        }
+      },
+      "additionalProperties": false
+    },
+    "bootToken": {
+      "type": "object",
+      "properties": {
+        "existingSecret": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "oras": {
+      "type": "object",
+      "properties": {
+        "allowedRegistries": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+(:[0-9]{1,5})?)?$"
+          }
+        },
+        "registries": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "tokenOrigins": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "downloadOrigins": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "existingSecret": {
+          "description": "Replaced by hub.oci.existingSecret"
+        },
+        "insecure": {
+          "description": "Removed: registries are reached over TLS"
+        }
+      },
+      "additionalProperties": false
+    },
+    "webauthn": {
+      "type": "object",
+      "properties": {
+        "rpName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "enabled": {
+          "description": "Removed: approver passkeys are always on"
+        },
+        "rpId": {
+          "description": "Replaced by hub.host"
+        },
+        "origins": {
+          "description": "Replaced by hub.host"
+        }
+      },
+      "additionalProperties": false
+    },
+    "audit": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "authority": {
+      "type": "object",
+      "properties": {
+        "arbitrary": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "extraConfig": {
+      "type": "string",
+      "description": "HOCON appended to every local peer's application.conf"
+    },
+    "publicTls": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "self",
+            "secret"
+          ]
+        },
+        "refreshEvery": {
+          "type": "string",
+          "pattern": "^[0-9]+(ms|s|m|h|d)$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "storage": {
+      "type": "object",
+      "properties": {
+        "createFor": {
+          "type": "string",
+          "enum": ["", "eks", "gke", "aks", "oke"],
+          "description": "Create a retained CSI class for this provider. Empty uses an existing class."
+        },
+        "className": {
+          "type": "string"
+        },
+        "size": {
+          "type": [
+            "string",
+            "integer",
+            "number"
+          ]
+        },
+        "accessModes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "resources": {
+      "type": "object",
+      "properties": {
+        "requests": {
+          "type": "object"
+        },
+        "limits": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "jvm": {
+      "type": "object",
+      "properties": {
+        "maxRamPercentage": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 90
+        }
+      },
+      "additionalProperties": false
+    },
+    "scheduling": {
+      "type": "object",
+      "properties": {
+        "dedicatedPool": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "nodeSelector": {
+              "type": "object"
+            },
+            "tolerations": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "avoidSpot": {
+          "type": "boolean"
+        },
+        "nodeSpread": {
+          "type": "string",
+          "enum": [
+            "required",
+            "preferred"
+          ]
+        },
+        "zoneSpread": {
+          "type": "string",
+          "enum": [
+            "required",
+            "preferred"
+          ]
+        },
+        "extraAffinity": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "disruption": {
+      "type": "object",
+      "properties": {
+        "blockEviction": {
+          "type": "boolean"
+        },
+        "doNotDisrupt": {
+          "type": "boolean"
+        },
+        "terminationGracePeriodSeconds": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "priorityClass": {
+      "type": "object",
+      "properties": {
+        "create": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
+    "hub": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string",
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+(:[0-9]{1,5})?)?$"
+        },
+        "replicas": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "image": {
+          "type": "object",
+          "properties": {
+            "backend": {
+              "type": "object",
+              "properties": {
+                "repository": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "tag": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "digest": {
+                  "type": "string",
+                  "pattern": "^(sha256:[a-f0-9]{64})?$",
+                  "description": "sha256 digest of the image index"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "repository",
+                "tag"
+              ],
+              "description": "Hub backend image"
+            },
+            "frontend": {
+              "type": "object",
+              "properties": {
+                "repository": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "tag": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "digest": {
+                  "type": "string",
+                  "pattern": "^(sha256:[a-f0-9]{64})?$",
+                  "description": "sha256 digest of the image index"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "repository",
+                "tag"
+              ],
+              "description": "Hub web app image"
+            },
+            "pullPolicy": {
+              "type": "string",
+              "enum": [
+                "Always",
+                "IfNotPresent",
+                "Never"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "mcpAllowedOrigins": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(https://.+)?$"
+          }
+        },
+        "oci": {
+          "type": "object",
+          "properties": {
+            "host": {
+              "type": "string",
+              "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+(:[0-9]{1,5})?)?$"
+            },
+            "repository": {
+              "type": "string",
+              "minLength": 1
+            },
+            "existingSecret": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "database": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string",
+              "pattern": "^(jdbc:postgresql://.+)?$"
+            },
+            "existingSecret": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "resources": {
+          "type": "object",
+          "properties": {
+            "backend": {
+              "type": "object",
+              "properties": {
+                "requests": {
+                  "type": "object"
+                },
+                "limits": {
+                  "type": "object"
+                }
+              },
+              "additionalProperties": false
+            },
+            "frontend": {
+              "type": "object",
+              "properties": {
+                "requests": {
+                  "type": "object"
+                },
+                "limits": {
+                  "type": "object"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "nodeSelector": {
+          "type": "object"
+        },
+        "tolerations": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "podAnnotations": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "keycloak": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "host": {
+          "type": "string",
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+(:[0-9]{1,5})?)?$"
+        },
+        "realm": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][-A-Za-z0-9_]*$"
+        },
+        "image": {
+          "type": "object",
+          "properties": {
+            "repository": {
+              "type": "string",
+              "const": "quay.io/keycloak/keycloak"
+            },
+            "tag": {
+              "type": "string",
+              "minLength": 1
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^(sha256:[a-f0-9]{64})?$",
+              "description": "sha256 digest of the image index"
+            },
+            "pullPolicy": {
+              "type": "string",
+              "enum": [
+                "Always",
+                "IfNotPresent",
+                "Never"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "repository",
+            "tag"
+          ]
+        },
+        "resources": {
+          "type": "object",
+          "properties": {
+            "requests": {
+              "type": "object"
+            },
+            "limits": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "postgres": {
+      "type": "object",
+      "properties": {
+        "image": {
+          "type": "object",
+          "properties": {
+            "repository": {
+              "type": "string",
+              "minLength": 1
+            },
+            "tag": {
+              "type": "string",
+              "minLength": 1
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^(sha256:[a-f0-9]{64})?$",
+              "description": "sha256 digest of the image index"
+            },
+            "pullPolicy": {
+              "type": "string",
+              "enum": [
+                "Always",
+                "IfNotPresent",
+                "Never"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "repository",
+            "tag"
+          ]
+        },
+        "storage": {
+          "type": "object",
+          "properties": {
+            "className": {
+              "type": "string"
+            },
+            "size": {
+              "type": [
+                "string",
+                "integer",
+                "number"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "resources": {
+          "type": "object",
+          "properties": {
+            "requests": {
+              "type": "object"
+            },
+            "limits": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "edge": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "gateway",
+            "ingress",
+            "none"
+          ]
+        },
+        "gateway": {
+          "type": "object",
+          "properties": {
+            "parentRefs": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "ingress": {
+          "type": "object",
+          "properties": {
+            "className": {
+              "type": "string"
+            },
+            "annotations": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "tlsSecretName": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "networkPolicy": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "public": {
+          "type": "object",
+          "properties": {
+            "from": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "internal": {
+          "type": "object",
+          "properties": {
+            "from": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "edge": {
+          "type": "object",
+          "properties": {
+            "from": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "egress": {
+          "type": "object",
+          "properties": {
+            "kubeApi": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "kubeApiPorts": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535
+              }
+            },
+            "internet": {
+              "type": "object",
+              "properties": {
+                "always": {
+                  "type": "boolean"
+                },
+                "to": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "ports": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            "remotePeers": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "extra": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "openshift": {
+      "description": "auto, true or false",
+      "oneOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "string",
+          "enum": [
+            "auto",
+            "true",
+            "false"
+          ]
+        }
+      ]
+    },
+    "serviceAccount": {
+      "type": "object",
+      "properties": {
+        "annotations": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "podAnnotations": {
+      "type": "object"
+    },
+    "podLabels": {
+      "type": "object"
+    },
+    "preflight": {
+      "type": "object",
+      "properties": {
+        "clusterRead": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "global": {
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "setup",
+    "cluster",
+    "seal",
+    "auth"
+  ]
+}

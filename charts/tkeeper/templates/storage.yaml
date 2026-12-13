@@ -1,0 +1,25 @@
+{{- with .Values.storage.createFor }}
+{{- $profiles := dict
+  "eks" (dict "provisioner" "ebs.csi.aws.com" "parameters" (dict "type" "gp3" "encrypted" "true"))
+  "gke" (dict "provisioner" "pd.csi.storage.gke.io" "parameters" (dict "type" "pd-balanced"))
+  "aks" (dict "provisioner" "disk.csi.azure.com" "parameters" (dict "skuName" "Premium_LRS"))
+  "oke" (dict "provisioner" "blockvolume.csi.oraclecloud.com") -}}
+{{- $profile := get $profiles . -}}
+{{- if not $profile }}{{ fail "storage.createFor must be eks, gke, aks or oke" }}{{ end -}}
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: {{ required "choose a new storage.className for the chart to create" $.Values.storage.className }}
+  labels:
+    {{- include "tkeeper.commonLabels" $ | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+provisioner: {{ $profile.provisioner }}
+{{- with $profile.parameters }}
+parameters:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Retain
+allowVolumeExpansion: true
+{{- end }}

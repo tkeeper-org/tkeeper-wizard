@@ -1,8 +1,6 @@
 {{- $model := include "tkeeper.model" . | fromJson -}}
 {{- $root := . -}}
-{{- $namespaces := list -}}
-{{- range $model.local }}{{ $namespaces = append $namespaces .namespace }}{{ end -}}
-{{- $namespaces = uniq $namespaces -}}
+{{- $namespaces := include "tkeeper.peerNamespaces" . | fromJsonArray -}}
 
 {{- if .Values.createNamespaces }}
 {{- range $namespaces }}
@@ -18,33 +16,6 @@ metadata:
   annotations:
     helm.sh/resource-policy: keep
 {{- end }}
-{{- end }}
-{{- end }}
-
-{{- if not .Values.bootToken.existingSecret }}
-{{- /* One generated token shared by every local peer. Reused from the first peer namespace on upgrade. */}}
-{{- $name := include "tkeeper.bootSecretName" . -}}
-{{- $existing := lookup "v1" "Secret" (first $namespaces) $name -}}
-{{- $token := "" -}}
-{{- if and $existing $existing.data (hasKey $existing.data "token") -}}
-{{- $token = index $existing.data "token" | b64dec -}}
-{{- else -}}
-{{- $token = randAlphaNum 48 -}}
-{{- end -}}
-{{- range $namespaces }}
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: {{ $name }}
-  namespace: {{ . }}
-  labels:
-    {{- include "tkeeper.commonLabels" $root | nindent 4 }}
-  annotations:
-    helm.sh/resource-policy: keep
-type: Opaque
-data:
-  token: {{ $token | b64enc | quote }}
 {{- end }}
 {{- end }}
 
@@ -92,9 +63,8 @@ subjects:
   - kind: ServiceAccount
     name: {{ $peer.fullname }}
     namespace: {{ $peer.namespace }}
-{{- if gt (len $model.local) 1 }}
 ---
-# Other local peers may read this peer's public certificate.
+# Other local peers and Hub's peer certificate reader may read this peer's public certificate.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -127,7 +97,9 @@ subjects:
     namespace: {{ .namespace }}
   {{- end }}
   {{- end }}
-{{- end }}
+  - kind: ServiceAccount
+    name: {{ include "tkeeper.hubName" $root }}
+    namespace: {{ $root.Release.Namespace }}
 {{- end }}
 
 {{- if .Values.priorityClass.create }}

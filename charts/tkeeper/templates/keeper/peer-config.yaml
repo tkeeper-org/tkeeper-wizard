@@ -1,7 +1,15 @@
 {{- $model := include "tkeeper.model" . | fromJson -}}
 {{- $root := . -}}
-{{- $jwt := .Values.auth.jwt -}}
-{{- $claims := include "tkeeper.jwtClaims" . | fromJson -}}
+{{- $issuers := list -}}
+{{- range (include "tkeeper.issuers" . | fromJson).issuers -}}
+{{- $entry := dict "issuer" .issuer "jwks-location" .jwksUrl "audience" .audience "refresh" $root.Values.auth.refresh "jwks-max-age" $root.Values.auth.jwksMaxAge "clock-skew" $root.Values.auth.clockSkew -}}
+{{- with .subjectPrefix }}{{ $_ := set $entry "subject-prefix" . }}{{ end -}}
+{{- with .claims }}{{ $_ := set $entry "claims" . }}{{ end -}}
+{{- $issuers = append $issuers $entry -}}
+{{- end -}}
+{{- $registries := prepend (.Values.oras.allowedRegistries | default list) (include "tkeeper.ociAuthority" .) | uniq -}}
+{{- $caFiles := list "/etc/tkeeper/trust/internal/ca.pem" -}}
+{{- if .Values.trust.caBundle }}{{ $caFiles = append $caFiles "/etc/tkeeper/trust/extra/ca.pem" }}{{ end -}}
 {{- range $peer := $model.local }}
 ---
 apiVersion: v1
@@ -13,29 +21,17 @@ metadata:
     {{- include "tkeeper.peerLabels" (dict "root" $root "peer" $peer) | nindent 4 }}
 data:
   application.conf: |
-    # Rendered by the tkeeper chart. TLS settings and keeper.peers come from
+    # Rendered by the tkeeper chart. TLS identities and keeper.peers come from
     # /run/tkeeper/runtime.conf, which the init container writes on every start.
     auth {
       type = "jwt"
-      jwt {
-        jwks-location = {{ $jwt.jwksUrl | toJson }}
-        issuer = {{ $jwt.issuer | toJson }}
-        audience = {{ $jwt.audience | toJson }}
-        refresh = {{ $jwt.refresh }}
-        clock-skew = {{ $jwt.clockSkew }}
-        {{- if $claims }}
-        claims = {{ $claims | toJson }}
-        {{- end }}
-      }
+      jwt.issuers = {{ $issuers | toJson }}
     }
 
     oras {
-      insecure = {{ $root.Values.oras.insecure }}
-      allowed-registries = {{ $root.Values.oras.allowedRegistries | default list | toJson }}
-      {{- if $root.Values.oras.existingSecret }}
-      username = ${?TKEEPER_ORAS_USERNAME}
-      password = ${?TKEEPER_ORAS_PASSWORD}
-      {{- end }}
+      allowed-registries = {{ $registries | toJson }}
+      username = ${TKEEPER_ORAS_USERNAME}
+      password = ${TKEEPER_ORAS_PASSWORD}
       {{- with $root.Values.oras.registries }}
       registries {
         {{- range $registry, $origins := . }}
@@ -49,7 +45,16 @@ data:
     }
 
     keeper {
+      {{- if $peer.recovery }}
+      recovery = true
+      {{- end }}
+      client.connect-timeout = 10s
       database { path = "/var/lib/tkeeper/db" }
+
+      trust {
+        ca-files = {{ $caFiles | toJson }}
+        refresh-every = 1m
+      }
 
       audit {
         enabled = {{ $root.Values.audit.enabled }}
@@ -58,13 +63,12 @@ data:
 
       authority { arbitrary { enabled = {{ $root.Values.authority.arbitrary }} } }
 
+      # Approver passkeys are registered through Hub and bound to its host.
       webauthn {
-        enabled = {{ $root.Values.webauthn.enabled }}
-        {{- if $root.Values.webauthn.enabled }}
-        rp-id = {{ $root.Values.webauthn.rpId | toJson }}
+        enabled = true
+        rp-id = {{ $root.Values.hub.host | default "localhost" | toJson }}
         rp-name = {{ $root.Values.webauthn.rpName | toJson }}
-        origins = {{ $root.Values.webauthn.origins | toJson }}
-        {{- end }}
+        origins = {{ list (include "tkeeper.hubOrigin" $root) | toJson }}
       }
 
       providers {
@@ -97,6 +101,7 @@ metadata:
   labels:
     {{- include "tkeeper.peerLabels" (dict "root" $root "peer" $peer) | nindent 4 }}
   annotations:
+    helm.sh/resource-policy: keep
     tkeeper.org/description: Public certificate and SPKI pin of this peer, published by its init container
 ---
 apiVersion: v1
@@ -109,21 +114,7 @@ metadata:
 data:
   {{- range $model.remote }}
   {{- if .certificate }}
-  {{ printf "%d.crt" (int .id) }}: |
-    {{- .certificate | nindent 4 }}
+  {{ printf "%d.json" (int .id) }}: {{ pick . "certificate" "spkiSha256" | toJson | quote }}
   {{- end }}
   {{- end }}
-{{- if $jwt.caBundle }}
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ $peer.fullname }}-jwks-ca
-  namespace: {{ $peer.namespace }}
-  labels:
-    {{- include "tkeeper.peerLabels" (dict "root" $root "peer" $peer) | nindent 4 }}
-data:
-  ca.pem: |
-    {{- $jwt.caBundle | nindent 4 }}
-{{- end }}
 {{- end }}

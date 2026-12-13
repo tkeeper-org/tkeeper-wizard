@@ -1,40 +1,57 @@
 {{- $model := include "tkeeper.model" . | fromJson -}}
-TKeeper cluster "{{ .Values.cluster.name }}": tier {{ .Values.tier }}, profile {{ .Values.profile }}, {{ .Values.cluster.threshold }}-of-{{ len .Values.cluster.peers }}.
-Image: {{ include "tkeeper.image" . }}
-
-Peers installed by this release:
+{{- $hub := include "tkeeper.hubName" . -}}
+{{- $sso := include "tkeeper.keycloakName" . -}}
+{{- $ns := .Release.Namespace -}}
+TKeeper {{ .Values.cluster.name }} ({{ .Values.edition }}) needs {{ .Values.cluster.threshold }} of {{ len $model.peers }} peers to sign.
+{{- if .Values.evaluation }}
+Evaluation only. Use test keys.
+{{- end }}
 {{- range $model.local }}
-  peer {{ int .id }}  {{ .namespace }}/{{ .fullname }}-0  public https://{{ .publicHost }}:8080
+  {{ .namespace }}/{{ .fullname }}-0{{ if .recovery }}  (recovery only){{ end }}{{ if not .initiator }}  (does not start operations){{ end }}
 {{- end }}
-{{- with $model.remote }}
-Peers installed elsewhere:
-{{- range . }}
-  peer {{ int .id }}  {{ .internalUrl }}{{ if not .certificate }}  (certificate not set: local peers wait for it){{ end }}
-{{- end }}
-{{- end }}
+{{- if $model.remote }}
 
-1. Check placement and reachability:
-
-     helm test {{ .Release.Name }} -n {{ .Release.Namespace }} --logs
-
-   The output lists each peer's SPKI pin. Record the pins as cluster.peers[].spkiSha256
-   in the cluster manifest. A peer whose key changes then refuses to start.
-
-2. Give other clusters this cluster's certificates:
+Exchange certificates with the other parties. Send each local certificate and verify its
+SPKI fingerprint over an independent channel.
 {{- range $model.local }}
 
-     kubectl get configmap {{ .fullname }}-identity -n {{ .namespace }} -o jsonpath='{.data.tls\.crt}'
+  kubectl get configmap {{ .fullname }}-identity -n {{ .namespace }} -o jsonpath='{.data.tls\.crt}'
+  kubectl get configmap {{ .fullname }}-identity -n {{ .namespace }} -o jsonpath='{.data.spki-sha256}'
 {{- end }}
 
-3. Initialize each peer once. Encrypt its {{ .Values.seal.shamir.total }} unseal shares to the custodians' PGP keys:
-
-     POST /v1/keeper/system/init
-     { "peerId": <id>, "threshold": {{ .Values.cluster.threshold }}, "total": {{ len .Values.cluster.peers }}, "pgp": [<{{ .Values.seal.shamir.total }} public keys>] }
-
-   Any {{ .Values.seal.shamir.threshold }} custodians unseal a peer with POST /v1/keeper/system/unseal.
-
-Restarts: peers use updateStrategy OnDelete and come back sealed. `helm upgrade` changes nothing
-in running peers. Apply an upgrade one peer at a time: delete the pod, then unseal it.
-{{- if .Values.disruption.blockEviction }}
-Node drains wait on each unsealed peer (PodDisruptionBudget minAvailable 1).
+Set certificate and spkiSha256 on each remote entry in cluster.peers. Upgrade all parties
+with their complete values files before checking connectivity.
 {{- end }}
+
+Check placement, storage, certificates and seal states. Save verified fingerprints
+as cluster.peers[].spkiSha256 in your values file.
+
+  helm test {{ .Release.Name }} -n {{ $ns }} --logs
+{{- if not .Values.hub.host }}
+
+Keep these port forwards running in separate terminals.
+
+  kubectl port-forward -n {{ $ns }} deploy/{{ $hub }} 4174:4174
+{{- if and .Values.keycloak.enabled (not .Values.keycloak.host) }}
+  kubectl port-forward -n {{ $ns }} deploy/{{ $sso }} 8180:8080
+{{- end }}
+{{- end }}
+{{- if .Values.keycloak.enabled }}
+
+{{- if .Values.keycloak.host }}
+  kubectl port-forward -n {{ $ns }} deploy/{{ $sso }} 8443:8443
+{{- end }}
+  kubectl get secret {{ $sso }}-admin -n {{ $ns }} -o jsonpath='{.data.password}' | base64 -d
+
+On first use, sign in as admin at {{ if .Values.keycloak.host }}https://localhost:8443{{ else }}http://localhost:8180{{ end }}/admin/.
+Create a permanent administrator with MFA and delete the temporary account.
+In realm {{ .Values.keycloak.realm }}, grant tkeeper.system.init to the initializer and
+tkeeper.system.unseal to custodians under client tkeeper.
+{{- end }}
+
+Open System at {{ include "tkeeper.hubOrigin" . }}. Initialize each new peer once.
+Distribute its {{ .Values.seal.shamir.total }} encrypted shares to separate custodians. A restarted peer
+needs {{ .Values.seal.shamir.threshold }} original shares to become ready. Never reinitialize a missing database.
+
+Upgrades leave running Keepers in place. Replace one pod at a time during maintenance.
+Verify its volume and fingerprint, then unseal and test signing before continuing.

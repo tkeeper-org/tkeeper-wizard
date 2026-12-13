@@ -1,7 +1,4 @@
-"""Helpers shared by the tkeeper chart scripts: logging, X.509 DER reading and Kubernetes API calls.
-
-Runs on python3.9 from the keeper image.
-"""
+"""Logging, X.509 certificate parsing and Kubernetes API calls shared by the chart scripts."""
 
 import base64
 import datetime
@@ -67,6 +64,13 @@ def tbs_fields(der):
     return fields
 
 
+def pem_certificates(bundle):
+    """Splits a PEM bundle into single certificates."""
+    end = "-----END CERTIFICATE-----"
+    return [block[block.index("-----BEGIN CERTIFICATE-----"):] + end + "\n"
+            for block in bundle.split(end) if "-----BEGIN CERTIFICATE-----" in block]
+
+
 def pem_to_der(pem):
     lines = [line.strip() for line in pem.strip().splitlines()]
     if not lines or lines[0] != "-----BEGIN CERTIFICATE-----" or lines[-1] != "-----END CERTIFICATE-----":
@@ -107,7 +111,7 @@ def kube_request(method, path, body=None, sa_dir=SA_DIR):
     data = None
     if body is not None:
         data = json.dumps(body).encode()
-        request.add_header("Content-Type", "application/merge-patch+json")
+        request.add_header("Content-Type", "application/merge-patch+json" if method == "PATCH" else "application/json")
     context = ssl.create_default_context(cafile=os.path.join(sa_dir, "ca.crt"))
     try:
         with urllib.request.urlopen(request, data=data, context=context, timeout=10) as response:

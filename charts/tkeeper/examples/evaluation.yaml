@@ -1,0 +1,36 @@
+# Trial install: three peers, Hub, bundled Keycloak and PostgreSQL in one namespace, pinned images,
+# no public host. Reach Hub and Keycloak through kubectl port-forward (see NOTES after install).
+setup: cluster
+evaluation: true
+edition: ai
+
+cluster:
+  name: demo
+  threshold: 2
+  peers:
+    - id: 1
+    - id: 2
+    - id: 3
+
+seal:
+  shamir: { total: 3, threshold: 2 }
+
+keycloak:
+  enabled: true
+
+hub:
+  replicas: 1
+
+edge:
+  type: none
+
+disruption:
+  blockEviction: false
+  doNotDisrupt: false
+
+scheduling:
+  nodeSpread: preferred
+
+resources:
+  requests: { cpu: "1", memory: 1Gi }
+  limits: { cpu: "1", memory: 1Gi }

@@ -1,0 +1,93 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $model := include "tkeeper.model" . | fromJson -}}
+{{- $root := . -}}
+{{- $np := .Values.networkPolicy -}}
+{{- $releaseNamespace := dict "kubernetes.io/metadata.name" .Release.Namespace -}}
+{{- $localPeers := list -}}
+{{- range $model.local -}}
+{{- $localPeers = append $localPeers (dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" .namespace)) "podSelector" (dict "matchLabels" (include "tkeeper.peerSelector" (dict "root" $root "peer" .) | fromYaml))) -}}
+{{- end -}}
+{{- $remotePorts := list -}}
+{{- range $model.remote -}}
+{{- $host := (urlParse .publicUrl).host -}}
+{{- $remotePorts = append $remotePorts (ternary (int (last (splitList ":" $host))) 443 (contains ":" $host)) -}}
+{{- end -}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "tkeeper.hubName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tkeeper.componentLabels" (dict "root" . "component" "hub") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "tkeeper.componentSelector" (dict "root" . "component" "hub") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # Web app, REST, MCP and the authority registry, through the Gateway or Ingress.
+    - ports: [{ port: 4173, protocol: TCP }, { port: 8443, protocol: TCP }]
+      from:
+        {{- toYaml $np.edge.from | nindent 8 }}
+    # helm test checks readiness and key exchange.
+    - ports: [{ port: 4173, protocol: TCP }, { port: 8443, protocol: TCP }]
+      from:
+        - podSelector: { matchLabels: { tkeeper.org/preflight: {{ .Values.cluster.name | quote }} } }
+    {{- with $localPeers }}
+    # Peers pull authorities from the registry.
+    - ports: [{ port: 8443, protocol: TCP }]
+      from:
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+  egress:
+    - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+    {{- with $localPeers }}
+    - ports: [{ port: 8080, protocol: TCP }]
+      to:
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+    {{- if and $remotePorts $np.egress.remotePeers }}
+    # Public APIs of other parties' peers.
+    - ports:
+        {{- range uniq $remotePorts }}
+        - { port: {{ . }}, protocol: TCP }
+        {{- end }}
+      to:
+        {{- toYaml $np.egress.remotePeers | nindent 8 }}
+    {{- end }}
+    {{- if empty .Values.hub.database.url }}
+    - ports: [{ port: 5432, protocol: TCP }]
+      to:
+        - namespaceSelector: { matchLabels: {{ toJson $releaseNamespace }} }
+          podSelector: { matchLabels: {{ include "tkeeper.componentSelector" (dict "root" . "component" "postgres") | fromYaml | toJson }} }
+    {{- else }}
+    {{- $db := urlParse (trimPrefix "jdbc:" .Values.hub.database.url) }}
+    # External database.
+    - ports: [{ port: {{ ternary (int (last (splitList ":" $db.host))) 5432 (contains ":" $db.host) }}, protocol: TCP }]
+      to:
+        - ipBlock: { cidr: 0.0.0.0/0, except: [169.254.169.254/32] }
+    {{- end }}
+    {{- if .Values.keycloak.enabled }}
+    - ports: [{ port: 8443, protocol: TCP }]
+      to:
+        - namespaceSelector: { matchLabels: {{ toJson $releaseNamespace }} }
+          podSelector: { matchLabels: {{ include "tkeeper.componentSelector" (dict "root" . "component" "keycloak") | fromYaml | toJson }} }
+    {{- end }}
+    # Kubernetes API, for the container that reads peer certificates.
+    - ports:
+        {{- range $np.egress.kubeApiPorts }}
+        - { port: {{ . }}, protocol: TCP }
+        {{- end }}
+      to:
+        {{- toYaml $np.egress.kubeApi | nindent 8 }}
+    {{- if eq (include "tkeeper.needsInternet" .) "true" }}
+    # External identity providers.
+    - ports:
+        {{- range $np.egress.internet.ports }}
+        - { port: {{ . }}, protocol: TCP }
+        {{- end }}
+      to:
+        {{- toYaml $np.egress.internet.to | nindent 8 }}
+    {{- end }}
+{{- end }}

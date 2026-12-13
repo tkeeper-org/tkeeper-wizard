@@ -1,0 +1,255 @@
+{{- $model := include "tkeeper.model" . | fromJson -}}
+{{- $name := include "tkeeper.hubName" . -}}
+{{- $issuers := (include "tkeeper.issuers" . | fromJson).issuers -}}
+{{- $primary := dict -}}
+{{- range $issuers }}{{ if .hub }}{{ $primary = . }}{{ end }}{{ end -}}
+{{- $bundledDb := empty .Values.hub.database.url -}}
+{{- $selector := include "tkeeper.componentSelector" (dict "root" . "component" "hub") -}}
+{{- $localPeers := list -}}
+{{- range $model.local }}{{ $localPeers = append $localPeers (dict "id" (int .id) "namespace" .namespace "fullname" .fullname "spkiSha256" .spkiSha256) }}{{ end -}}
+{{- $image := .Values.hub.image -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tkeeper.componentLabels" (dict "root" . "component" "hub") | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tkeeper.componentLabels" (dict "root" . "component" "hub") | nindent 4 }}
+spec:
+  replicas: {{ int .Values.hub.replicas }}
+  selector:
+    matchLabels:
+      {{- $selector | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "tkeeper.componentLabels" (dict "root" . "component" "hub") | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        # Hub reads its configuration and extra CAs at startup.
+        tkeeper.org/config-checksum: {{ print (include (print .Template.BasePath "/hub/hub-config.yaml") .) .Values.trust.caBundle | sha256sum }}
+        {{- with .Values.hub.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "tkeeper.podSecurityContext" (dict "root" . "gid" 185) | nindent 8 }}
+      {{- with .Values.hub.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.hub.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- $selector | nindent 20 }}
+      initContainers:
+        {{- if or $bundledDb .Values.keycloak.enabled }}
+        {{- include "tkeeper.waitService" (dict "root" . "keycloak" .Values.keycloak.enabled) | nindent 8 }}
+        {{- end }}
+        # One PEM file with the internal certificates and trust.caBundle, for HUB_TRUST_CA_FILE.
+        - name: trust
+          image: {{ include "tkeeper.imageRef" (dict "root" . "field" "hub.image.backend" "image" $image.backend) }}
+          imagePullPolicy: {{ $image.pullPolicy }}
+          command: ["/bin/sh", "-c", "cat {{ if .Values.trust.caBundle }}/etc/hub/trust/extra/ca.pem {{ end }}/etc/hub/trust/internal/ca.pem > /run/hub/trust/ca.pem"]
+          securityContext:
+            {{- include "tkeeper.containerSecurityContext" . | nindent 12 }}
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 100m, memory: 32Mi }
+          volumeMounts:
+            - { name: internal-trust, mountPath: /etc/hub/trust/internal, readOnly: true }
+            {{- if .Values.trust.caBundle }}
+            - { name: extra-trust, mountPath: /etc/hub/trust/extra, readOnly: true }
+            {{- end }}
+            - { name: trust, mountPath: /run/hub/trust }
+      containers:
+        - name: backend
+          image: {{ include "tkeeper.imageRef" (dict "root" . "field" "hub.image.backend" "image" $image.backend) }}
+          imagePullPolicy: {{ $image.pullPolicy }}
+          env:
+            - { name: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=60" }
+            - { name: HUB_CLUSTER_MANIFEST, value: /etc/hub/config/manifest.json }
+            - { name: HUB_TLS_CERT_FILE, value: /etc/hub/tls/tls.crt }
+            - { name: HUB_TLS_KEY_FILE, value: /etc/hub/tls/tls.key }
+            - { name: HUB_TRUST_CA_FILE, value: /run/hub/trust/ca.pem }
+            - { name: HUB_OIDC_ISSUER, value: {{ $primary.discoveryUrl | quote }} }
+            - { name: HUB_OIDC_TOKEN_ISSUER, value: {{ $primary.issuer | quote }} }
+            - { name: HUB_OIDC_AUDIENCE, value: {{ $primary.audience | quote }} }
+            - { name: HUB_OIDC_SUBJECT_PREFIX, value: {{ $primary.subjectPrefix | default "" | quote }} }
+            - { name: HUB_OIDC_CLIENT_ID, value: {{ .Values.auth.hubClientId | quote }} }
+            - { name: HUB_MCP_ALLOWED_ORIGINS, value: {{ .Values.hub.mcpAllowedOrigins | join "," | quote }} }
+            - { name: HUB_OCI_ORIGIN, value: {{ printf "https://%s" (include "tkeeper.ociAuthority" .) | quote }} }
+            - { name: HUB_OCI_REPOSITORY, value: {{ .Values.hub.oci.repository | quote }} }
+            - name: HUB_OCI_PULL_USERNAME
+              valueFrom: { secretKeyRef: { name: {{ include "tkeeper.ociSecretName" . }}, key: username } }
+            - name: HUB_OCI_PULL_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ include "tkeeper.ociSecretName" . }}, key: password } }
+            {{- if $bundledDb }}
+            - name: HUB_DATABASE_URL
+              value: {{ printf "jdbc:postgresql://%s:5432/hub?sslmode=verify-full&sslrootcert=/etc/hub/trust/internal/postgres.crt" (include "tkeeper.postgresService" .) | quote }}
+            - { name: HUB_DATABASE_USER, value: hub }
+            - name: HUB_DATABASE_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ include "tkeeper.postgresName" . }}, key: hub-password } }
+            {{- else }}
+            - { name: HUB_DATABASE_URL, value: {{ .Values.hub.database.url | quote }} }
+            - name: HUB_DATABASE_USER
+              valueFrom: { secretKeyRef: { name: {{ .Values.hub.database.existingSecret }}, key: username } }
+            - name: HUB_DATABASE_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ .Values.hub.database.existingSecret }}, key: password } }
+            {{- end }}
+          ports:
+            - { name: api, containerPort: 8443 }
+          startupProbe:
+            httpGet: { path: /q/health/started, port: api, scheme: HTTPS }
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: { path: /q/health/live, port: api, scheme: HTTPS }
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: { path: /q/health/ready, port: api, scheme: HTTPS }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          securityContext:
+            {{- include "tkeeper.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.hub.resources.backend | nindent 12 }}
+          volumeMounts:
+            - { name: config, mountPath: /etc/hub/config, readOnly: true }
+            - { name: config, mountPath: /deployments/config/application.properties, subPath: application.properties, readOnly: true }
+            # Directory mounts, so renewed certificates reach Hub without a restart.
+            - { name: tls, mountPath: /etc/hub/tls, readOnly: true }
+            - { name: internal-trust, mountPath: /etc/hub/trust/internal, readOnly: true }
+            - { name: trust, mountPath: /run/hub/trust, readOnly: true }
+            - { name: peers, mountPath: /run/hub/peers, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+        - name: frontend
+          image: {{ include "tkeeper.imageRef" (dict "root" . "field" "hub.image.frontend" "image" $image.frontend) }}
+          imagePullPolicy: {{ $image.pullPolicy }}
+          env:
+            - { name: NODE_OPTIONS, value: "--openssl-shared-config --openssl-config=/etc/hub/openssl.cnf" }
+            - { name: PORT, value: "4173" }
+            - { name: HUB_TLS_CERT_FILE, value: /etc/hub/tls/tls.crt }
+            - { name: HUB_TLS_KEY_FILE, value: /etc/hub/tls/tls.key }
+            - { name: HUB_OIDC_TOKEN_ISSUER, value: {{ $primary.issuer | quote }} }
+            {{- with .Values.hub.host }}
+            - { name: PUBLIC_ORIGIN, value: {{ printf "https://%s" . | quote }} }
+            {{- end }}
+          ports:
+            - { name: web, containerPort: 4173 }
+          readinessProbe:
+            tcpSocket: { port: web }
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: { port: web }
+            periodSeconds: 20
+          securityContext:
+            {{- include "tkeeper.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.hub.resources.frontend | nindent 12 }}
+          volumeMounts:
+            - { name: config, mountPath: /etc/hub/openssl.cnf, subPath: frontend-openssl.cnf, readOnly: true }
+            - { name: tls, mountPath: /etc/hub/tls, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+        # Copies the certificates of this release's peers into the files Hub pins them from.
+        - name: peer-certificates
+          image: {{ include "tkeeper.imageRef" (dict "root" . "field" "toolsImage" "image" .Values.toolsImage) }}
+          imagePullPolicy: {{ .Values.toolsImage.pullPolicy }}
+          command: ["python3", "-I", "/etc/hub/config/hub-peers.py"]
+          env:
+            - { name: PEERS_JSON, value: {{ $localPeers | toJson | quote }} }
+            - { name: CERT_DIR, value: /run/hub/peers }
+          securityContext:
+            {{- include "tkeeper.containerSecurityContext" . | nindent 12 }}
+            {{- if ne (include "tkeeper.openshift" .) "true" }}
+            runAsUser: 185
+            runAsGroup: 185
+            {{- end }}
+          resources:
+            requests: { cpu: 10m, memory: 48Mi }
+            limits: { cpu: 100m, memory: 64Mi }
+          volumeMounts:
+            - { name: config, mountPath: /etc/hub/config, readOnly: true }
+            - { name: peers, mountPath: /run/hub/peers }
+            - { name: kube-api, mountPath: /var/run/secrets/tkeeper, readOnly: true }
+      volumes:
+        - name: config
+          configMap: { name: {{ $name }} }
+        - name: tls
+          secret: { secretName: {{ $name }}-tls, defaultMode: 0440 }
+        - name: internal-trust
+          configMap: { name: {{ include "tkeeper.internalTrustName" . }} }
+        {{- if .Values.trust.caBundle }}
+        - name: extra-trust
+          configMap: { name: {{ .Values.cluster.name }}-trust }
+        {{- end }}
+        - name: trust
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: peers
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
+        - name: tmp
+          emptyDir: { sizeLimit: 256Mi }
+        # API access for the peer-certificates container only: read access to the peers' identity ConfigMaps.
+        - name: kube-api
+          projected:
+            sources:
+              - serviceAccountToken: { path: token, expirationSeconds: 600 }
+              - configMap: { name: kube-root-ca.crt, items: [{ key: ca.crt, path: ca.crt }] }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tkeeper.componentLabels" (dict "root" . "component" "hub") | nindent 4 }}
+spec:
+  selector:
+    {{- $selector | nindent 4 }}
+  ports:
+    - { name: web, port: 4173, targetPort: web, appProtocol: https }
+    - { name: api, port: 8443, targetPort: api, appProtocol: https }
+{{- if gt (int .Values.hub.replicas) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tkeeper.componentLabels" (dict "root" . "component" "hub") | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- $selector | nindent 6 }}
+{{- end }}

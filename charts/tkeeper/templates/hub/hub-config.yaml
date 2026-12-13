@@ -1,0 +1,57 @@
+{{- $model := include "tkeeper.model" . | fromJson -}}
+{{- $root := . -}}
+{{- $self := eq .Values.publicTls.mode "self" -}}
+{{- $peers := list -}}
+{{- range $model.peers -}}
+{{- $peer := dict "id" (int .id) "publicUrl" .publicUrl "coordinator" .initiator -}}
+{{- if $self -}}
+{{- if and (not .local) .certificate -}}
+{{- $_ := set $peer "certificate" .certificate -}}
+{{- else -}}
+{{- $_ := set $peer "certificateFile" (printf "/run/hub/peers/%d.crt" (int .id)) -}}
+{{- end -}}
+{{- with .spkiSha256 }}{{ $_ := set $peer "spkiSha256" . }}{{ end -}}
+{{- end -}}
+{{- $peers = append $peers $peer -}}
+{{- end -}}
+{{- $manifest := dict
+  "cluster" (dict "name" .Values.cluster.name "threshold" (int .Values.cluster.threshold) "peers" $peers)
+  "seal" (dict "shamir" (dict "total" (int .Values.seal.shamir.total) "threshold" (int .Values.seal.shamir.threshold)))
+  "publicTls" (dict "mode" .Values.publicTls.mode) -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "tkeeper.hubName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tkeeper.componentLabels" (dict "root" . "component" "hub") | nindent 4 }}
+data:
+  # Hub cluster manifest: every peer, its public API and the key Hub pins.
+  manifest.json: |
+    {{- $manifest | toPrettyJson | nindent 4 }}
+  frontend-openssl.cnf: |
+    .include /etc/pki/tls/openssl.cnf
+
+    [crypto_policy]
+    Groups = X25519MLKEM768:*X25519:secp256r1:X448:secp521r1:secp384r1:ffdhe2048:ffdhe3072:ffdhe4096:ffdhe6144:ffdhe8192
+  # Issuers besides the one people sign in with, accepted for REST and MCP. Keepers get the same list.
+  application.properties: |
+    {{- $index := 0 }}
+    {{- range (include "tkeeper.issuers" . | fromJson).issuers }}
+    {{- if not .hub }}
+    hub.oidc.issuers[{{ $index }}].issuer={{ .issuer }}
+    hub.oidc.issuers[{{ $index }}].auth-server-url={{ .discoveryUrl }}
+    hub.oidc.issuers[{{ $index }}].audience={{ .audience }}
+    {{- with .subjectPrefix }}
+    hub.oidc.issuers[{{ $index }}].subject-prefix={{ . }}
+    {{- end }}
+    {{- range $claim, $value := .requiredClaims }}
+    hub.oidc.issuers[{{ $index }}].required-claims.{{ $claim }}={{ $value }}
+    {{- end }}
+    {{- $index = add1 $index }}
+    {{- end }}
+    {{- end }}
+  hub-peers.py: |
+    {{- .Files.Get "files/hub-peers.py" | nindent 4 }}
+  tkeeper_common.py: |
+    {{- .Files.Get "files/tkeeper_common.py" | nindent 4 }}

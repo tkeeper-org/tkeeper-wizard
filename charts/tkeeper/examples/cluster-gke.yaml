@@ -1,4 +1,6 @@
-# One GKE cluster, each peer in its own namespace on a dedicated node pool.
+# Cluster setup, 2 of 3 nodes: one GKE cluster, each peer in its own namespace on a dedicated node
+# pool. People sign in with Entra ID; agents get machine tokens from a separate Auth0 tenant,
+# limited to agent keys. Only peers 1 and 2 start operations.
 #
 # Node pool (GKE Standard), created once:
 #   gcloud container node-pools create tkeeper --cluster <cluster> --region <region> \
@@ -7,8 +9,9 @@
 #   gcloud container clusters update <cluster> --region <region> \
 #     --add-maintenance-exclusion-name tkeeper --add-maintenance-exclusion-scope no_minor_or_node_upgrades \
 #     --add-maintenance-exclusion-until-end-of-support
-tier: team
-profile: core
+setup: cluster
+edition: digital-assets
+
 createNamespaces: true
 
 cluster:
@@ -18,19 +21,35 @@ cluster:
     - { id: 1, namespace: tkeeper-1 }
     - { id: 2, namespace: tkeeper-2 }
     - { id: 3, namespace: tkeeper-3 }
+  initiators: [1, 2]
 
 seal:
   shamir: { total: 3, threshold: 2 }
 
 auth:
-  jwt:
-    preset: entra
-    issuer: https://login.microsoftonline.com/<tenant-id>/v2.0
-    jwksUrl: https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys
-    audience: api://tkeeper
+  issuers:
+    - issuer: https://login.microsoftonline.com/<tenant-id>/v2.0
+      preset: entra
+      jwksUrl: https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys
+      audience: api://tkeeper
+    - issuer: https://acme-agents.eu.auth0.com/
+      preset: auth0
+      jwksUrl: https://acme-agents.eu.auth0.com/.well-known/jwks.json
+      audience: tkeeper
+      subjectPrefix: "agents:"
+      limit: [tkeeper.key.agent-*.sign, tkeeper.key.agent-*.public]
 
-oras:
-  allowedRegistries: [europe-docker.pkg.dev]
+hub:
+  host: hub.acme.example
+edge:
+  gateway:
+    parentRefs:
+      - { name: public, namespace: gateway-system, sectionName: https }
+
+networkPolicy:
+  egress:
+    kubeApi:
+      - ipBlock: { cidr: 172.16.0.2/32 }
 
 storage:
   className: tkeeper-retain

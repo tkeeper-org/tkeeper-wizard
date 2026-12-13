@@ -1,0 +1,97 @@
+{{- $model := include "tkeeper.model" . | fromJson -}}
+{{- $name := printf "%s-installation" .Release.Name -}}
+{{- $local := dict -}}
+{{- range $model.local -}}
+{{- $_ := set $local .fullname .namespace -}}
+{{- end -}}
+{{- $volumes := deepCopy $local -}}
+{{- $classes := list .Values.storage.className -}}
+{{- $database := dict "external" (sha256sum .Values.hub.database.url) "secret" .Values.hub.database.existingSecret -}}
+{{- if eq (include "tkeeper.bundledPostgres" .) "true" -}}
+{{- $_ := set $volumes (include "tkeeper.postgresName" .) .Release.Namespace -}}
+{{- $postgresClass := .Values.postgres.storage.className | default .Values.storage.className -}}
+{{- $classes = append $classes $postgresClass -}}
+{{- $_ := set $database "storageClass" $postgresClass -}}
+{{- $_ := set $database "size" .Values.postgres.storage.size -}}
+{{- end -}}
+{{- $settings := dict
+  "setup" .Values.setup "evaluation" .Values.evaluation "edition" .Values.edition
+  "threshold" .Values.cluster.threshold "total" (len $model.peers) "local" $local
+  "storage" (omit .Values.storage "createFor") "database" $database "seal" .Values.seal
+  "hubHost" .Values.hub.host "registry" (include "tkeeper.ociAuthority" .)
+  "boot" .Values.bootToken "registrySecret" .Values.hub.oci.existingSecret
+  "keycloak" (pick .Values.keycloak "enabled" "host" "realm") -}}
+{{- if .Values.storage.createFor }}{{ $_ := set $settings "createFor" .Values.storage.createFor }}{{ end -}}
+{{- $existing := lookup "v1" "ConfigMap" .Release.Namespace $name -}}
+{{- if $existing -}}
+{{- $previous := index $existing.data "settings.json" | fromJson -}}
+{{- if ne ($previous.createFor | default "") .Values.storage.createFor -}}
+{{- fail "changing storage.createFor requires a planned migration" -}}
+{{- end -}}
+{{- range $key, $value := $settings -}}
+{{- if ne (toJson $value) (toJson (get $previous $key)) -}}
+{{- fail (printf "changing %s requires a planned migration. Keep the original installation settings" $key) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if and (not .Values.evaluation) .Values.preflight.clusterRead -}}
+{{- range uniq $classes -}}
+{{- $class := lookup "storage.k8s.io/v1" "StorageClass" "" . -}}
+{{- if and $class (ne ($class.reclaimPolicy | default "Delete") "Retain") -}}
+{{- fail (printf "storage class %s must have reclaimPolicy Retain" .) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if .Release.IsInstall -}}
+{{- range $workload, $namespace := $volumes -}}
+{{- $claim := printf "data-%s-0" $workload -}}
+{{- if lookup "v1" "PersistentVolumeClaim" $namespace $claim -}}
+{{- fail (printf "existing claim %s/%s belongs to a previous installation. Restore the release or use a new cluster name" $namespace $claim) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Release.IsUpgrade (or $existing (lookup "v1" "ConfigMap" .Release.Namespace "kube-root-ca.crt")) -}}
+{{- if not $existing -}}
+{{- fail "installation settings missing. Restore the installation record or migrate the legacy release before upgrading" -}}
+{{- end -}}
+{{- /* A new setup Job must never replace lost credentials during an upgrade. */ -}}
+{{- $credentials := include "tkeeper.credentials" . | fromJson -}}
+{{- $required := $credentials.secrets -}}
+{{- range $credentials.identities -}}
+{{- $required = append $required (dict "name" .name "namespaces" (list .namespace) "keys" (dict "tls.key" true "tls.crt" true)) -}}
+{{- end -}}
+{{- range $secret := $required -}}
+{{- range $ns := $secret.namespaces -}}
+{{- $existing := lookup "v1" "Secret" $ns $secret.name -}}
+{{- range $key, $_ := $secret.keys -}}
+{{- if not (get ($existing.data | default dict) $key) -}}
+{{- fail (printf "restore Secret %s/%s with key %s before upgrading" $ns $secret.name $key) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- range $peer := $model.local -}}
+{{- $identity := lookup "v1" "ConfigMap" $peer.namespace (printf "%s-identity" $peer.fullname) -}}
+{{- $pin := get ($identity.data | default dict) "spki-sha256" -}}
+{{- if or (not $pin) (not (get $identity.data "tls.crt")) (and $peer.spkiSha256 (ne $peer.spkiSha256 $pin)) -}}
+{{- fail (printf "verify the published identity of %s before upgrading" $peer.fullname) -}}
+{{- end -}}
+{{- end -}}
+{{- range $workload, $namespace := $volumes -}}
+{{- $claim := printf "data-%s-0" $workload -}}
+{{- $pvc := lookup "v1" "PersistentVolumeClaim" $namespace $claim -}}
+{{- if or (not $pvc) $pvc.metadata.deletionTimestamp (ne $pvc.status.phase "Bound") -}}
+{{- fail (printf "restore the original bound volume %s/%s before upgrading" $namespace $claim) -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tkeeper.commonLabels" . | nindent 4 }}
+immutable: true
+data:
+  settings.json: {{ $settings | toJson | quote }}

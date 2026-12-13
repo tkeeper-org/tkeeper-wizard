@@ -1,0 +1,96 @@
+{{- /*
+Public routes. Only the paths people and agents need leave the cluster:
+  hub.host        /      web app (frontend)
+                  /mcp   MCP (backend)
+  hub.oci.host    /v2/   authority registry, read with basic auth (backend), federation only
+  keycloak.host   /realms/ and /resources/   sign-in pages; the admin console stays private
+The edge re-encrypts to each pod and verifies its internal certificate.
+*/ -}}
+{{- $root := . -}}
+{{- $hub := include "tkeeper.hubName" . -}}
+{{- $keycloak := include "tkeeper.keycloakName" . -}}
+{{- $routes := list -}}
+{{- with .Values.hub.host -}}
+{{- $routes = append $routes (dict "name" $hub "host" . "service" $hub "paths" (list (dict "path" "/mcp" "port" 8443) (dict "path" "/" "port" 4173))) -}}
+{{- end -}}
+{{- with .Values.hub.oci.host -}}
+{{- $routes = append $routes (dict "name" (printf "%s-oci" $hub) "host" . "service" $hub "paths" (list (dict "path" "/v2/" "port" 8443))) -}}
+{{- end -}}
+{{- if and .Values.keycloak.enabled .Values.keycloak.host -}}
+{{- $routes = append $routes (dict "name" $keycloak "host" .Values.keycloak.host "service" $keycloak "paths" (list (dict "path" "/realms/" "port" 8443) (dict "path" "/resources/" "port" 8443))) -}}
+{{- end -}}
+
+{{- if eq .Values.edge.type "gateway" }}
+{{- range $route := $routes }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ .name }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    {{- include "tkeeper.commonLabels" $root | nindent 4 }}
+spec:
+  parentRefs:
+    {{- toYaml $root.Values.edge.gateway.parentRefs | nindent 4 }}
+  hostnames: [{{ .host | quote }}]
+  rules:
+    {{- range .paths }}
+    - matches:
+        - path: { type: PathPrefix, value: {{ .path | quote }} }
+      backendRefs:
+        - { name: {{ $route.service }}, port: {{ .port }} }
+    {{- end }}
+{{- end }}
+{{- $backends := list -}}
+{{- range $routes }}{{ $backends = append $backends .service }}{{ end -}}
+{{- range $service := uniq $backends }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata:
+  name: {{ $service }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    {{- include "tkeeper.commonLabels" $root | nindent 4 }}
+spec:
+  targetRefs:
+    - { group: "", kind: Service, name: {{ $service }} }
+  validation:
+    caCertificateRefs:
+      - { group: "", kind: ConfigMap, name: {{ include "tkeeper.internalTrustName" $root }} }
+    hostname: {{ printf "%s.%s.svc" $service $root.Release.Namespace }}
+{{- end }}
+{{- else if eq .Values.edge.type "ingress" }}
+{{- range $route := $routes }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .name }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    {{- include "tkeeper.commonLabels" $root | nindent 4 }}
+  {{- with $root.Values.edge.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with $root.Values.edge.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  tls:
+    - hosts: [{{ .host | quote }}]
+      secretName: {{ $root.Values.edge.ingress.tlsSecretName }}
+  rules:
+    - host: {{ .host | quote }}
+      http:
+        paths:
+          {{- range .paths }}
+          - path: {{ .path }}
+            pathType: Prefix
+            backend:
+              service: { name: {{ $route.service }}, port: { number: {{ .port }} } }
+          {{- end }}
+{{- end }}
+{{- end }}

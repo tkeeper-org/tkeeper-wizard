@@ -1,0 +1,212 @@
+{{- if .Values.keycloak.enabled }}
+{{- $model := include "tkeeper.model" . | fromJson -}}
+{{- $root := . -}}
+{{- $name := include "tkeeper.keycloakName" . -}}
+{{- $selector := include "tkeeper.componentSelector" (dict "root" . "component" "keycloak") -}}
+{{- $hubOrigin := include "tkeeper.hubOrigin" . -}}
+{{- $evaluationHttp := not .Values.keycloak.host -}}
+{{- $realm := dict
+  "realm" .Values.keycloak.realm
+  "enabled" true
+  "sslRequired" (ternary "external" "all" $evaluationHttp)
+  "registrationAllowed" false
+  "loginWithEmailAllowed" true
+  "duplicateEmailsAllowed" false
+  "bruteForceProtected" true
+  "accessTokenLifespan" 300
+  "passwordPolicy" "length(12) and notUsername and passwordHistory(3)"
+  "clients" (list
+    (dict
+      "clientId" .Values.auth.hubClientId
+      "name" "TKeeper Hub"
+      "publicClient" true
+      "standardFlowEnabled" true
+      "directAccessGrantsEnabled" false
+      "implicitFlowEnabled" false
+      "serviceAccountsEnabled" false
+      "redirectUris" (list (printf "%s/auth/callback" $hubOrigin) (printf "%s/auth/popup" $hubOrigin))
+      "webOrigins" (list $hubOrigin)
+      "attributes" (dict "pkce.code.challenge.method" "S256" "post.logout.redirect.uris" (printf "%s/auth/signed-out" $hubOrigin))
+      "protocolMappers" (list (dict
+        "name" "tkeeper audience"
+        "protocol" "openid-connect"
+        "protocolMapper" "oidc-audience-mapper"
+        "config" (dict "included.client.audience" "tkeeper" "access.token.claim" "true" "id.token.claim" "false"))))
+    (dict
+      "clientId" "tkeeper"
+      "name" "TKeeper permissions"
+      "description" "Client roles named after permissions, such as tkeeper.key.*.sign, are the permissions of the users who hold them."
+      "publicClient" false
+      "standardFlowEnabled" false
+      "directAccessGrantsEnabled" false
+      "implicitFlowEnabled" false
+      "serviceAccountsEnabled" false)) -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tkeeper.componentLabels" (dict "root" . "component" "keycloak") | nindent 4 }}
+data:
+  # Imported on first start only. Later changes are made in the admin console.
+  realm.json: |
+    {{- $realm | toPrettyJson | nindent 4 }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tkeeper.componentLabels" (dict "root" . "component" "keycloak") | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tkeeper.componentLabels" (dict "root" . "component" "keycloak") | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- $selector | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "tkeeper.componentLabels" (dict "root" . "component" "keycloak") | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "tkeeper.podSecurityContext" (dict "root" . "uid" 1000 "gid" 1000) | nindent 8 }}
+      {{- with .Values.hub.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.hub.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        {{- include "tkeeper.waitService" (dict "root" . "keycloak" false) | nindent 8 }}
+      containers:
+        - name: keycloak
+          image: {{ include "tkeeper.imageRef" (dict "root" . "field" "keycloak.image" "image" .Values.keycloak.image) }}
+          imagePullPolicy: {{ .Values.keycloak.image.pullPolicy }}
+          args: [start, --import-realm]
+          env:
+            - { name: KC_DB, value: postgres }
+            - name: KC_DB_URL
+              value: {{ printf "jdbc:postgresql://%s:5432/keycloak?sslmode=verify-full&sslrootcert=/etc/keycloak/trust/postgres.crt" (include "tkeeper.postgresService" .) | quote }}
+            - { name: KC_DB_USERNAME, value: keycloak }
+            - name: KC_DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ include "tkeeper.postgresName" . }}, key: keycloak-password } }
+            # Tokens always carry the public issuer. Keepers and Hub fetch keys from the
+            # in-cluster address.
+            - { name: KC_HOSTNAME, value: {{ include "tkeeper.keycloakOrigin" . | quote }} }
+            - { name: KC_HOSTNAME_BACKCHANNEL_DYNAMIC, value: "true" }
+            - { name: KC_HOSTNAME_ADMIN, value: {{ ternary "http://localhost:8180" "https://localhost:8443" $evaluationHttp | quote }} }
+            - { name: KC_HTTPS_PORT, value: "8443" }
+            - { name: KC_HTTPS_CERTIFICATE_FILE, value: /etc/keycloak/tls/tls.crt }
+            - { name: KC_HTTPS_CERTIFICATE_KEY_FILE, value: /etc/keycloak/tls/tls.key }
+            {{- if $evaluationHttp }}
+            # Evaluation: the browser reaches Keycloak through kubectl port-forward on localhost.
+            - { name: KC_HTTP_ENABLED, value: "true" }
+            {{- end }}
+            - { name: KC_HEALTH_ENABLED, value: "true" }
+            - { name: JAVA_OPTS_KC_HEAP, value: "-XX:MaxRAMPercentage=70" }
+            - name: KC_BOOTSTRAP_ADMIN_USERNAME
+              valueFrom: { secretKeyRef: { name: {{ $name }}-admin, key: username } }
+            - name: KC_BOOTSTRAP_ADMIN_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ $name }}-admin, key: password } }
+          ports:
+            - { name: https, containerPort: 8443 }
+            {{- if $evaluationHttp }}
+            - { name: http, containerPort: 8080 }
+            {{- end }}
+            - { name: management, containerPort: 9000 }
+          startupProbe:
+            httpGet: { path: /health/started, port: management, scheme: HTTPS }
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /health/ready, port: management, scheme: HTTPS }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health/live, port: management, scheme: HTTPS }
+            periodSeconds: 20
+            failureThreshold: 3
+          # Keycloak rebuilds its server for the PostgreSQL driver at start, which writes
+          # into the image. The root filesystem therefore stays writable.
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop: [ALL]
+          resources:
+            {{- toYaml .Values.keycloak.resources | nindent 12 }}
+          volumeMounts:
+            - { name: realm, mountPath: /opt/keycloak/data/import, readOnly: true }
+            - { name: tls, mountPath: /etc/keycloak/tls, readOnly: true }
+            - { name: internal-trust, mountPath: /etc/keycloak/trust, readOnly: true }
+      volumes:
+        - name: realm
+          configMap: { name: {{ $name }} }
+        - name: tls
+          secret: { secretName: {{ $name }}-tls, defaultMode: 0440 }
+        - name: internal-trust
+          configMap: { name: {{ include "tkeeper.internalTrustName" . }} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tkeeper.componentLabels" (dict "root" . "component" "keycloak") | nindent 4 }}
+spec:
+  selector:
+    {{- $selector | nindent 4 }}
+  ports:
+    - { name: https, port: 8443, targetPort: https, appProtocol: https }
+{{- if .Values.networkPolicy.enabled }}
+{{- $releaseNamespace := dict "kubernetes.io/metadata.name" .Release.Namespace }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tkeeper.componentLabels" (dict "root" . "component" "keycloak") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- $selector | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports: [{ port: 8443, protocol: TCP }]
+      from:
+        {{- toYaml .Values.networkPolicy.edge.from | nindent 8 }}
+        - podSelector: { matchLabels: {{ include "tkeeper.componentSelector" (dict "root" . "component" "hub") | fromYaml | toJson }} }
+        - podSelector: { matchLabels: { tkeeper.org/preflight: {{ .Values.cluster.name | quote }} } }
+        {{- range $model.local }}
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .namespace }} } }
+          podSelector: { matchLabels: {{ include "tkeeper.peerSelector" (dict "root" $root "peer" .) | fromYaml | toJson }} }
+        {{- end }}
+  egress:
+    - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+    - ports: [{ port: 5432, protocol: TCP }]
+      to:
+        - podSelector: { matchLabels: {{ include "tkeeper.componentSelector" (dict "root" . "component" "postgres") | fromYaml | toJson }} }
+{{- end }}
+{{- end }}

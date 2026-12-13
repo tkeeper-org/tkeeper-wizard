@@ -1,0 +1,11 @@
+{
+  "cloud.google.com/gke-spot": "true",
+  "cloud.google.com/gke-preemptible": "true",
+  "cloud.google.com/gke-provisioning": "spot",
+  "eks.amazonaws.com/capacityType": "SPOT",
+  "eks.amazonaws.com/compute-type": "auto",
+  "karpenter.sh/capacity-type": "spot",
+  "kubernetes.azure.com/scalesetpriority": "spot",
+  "kubernetes.azure.com/priority": "spot",
+  "oci.oraclecloud.com/oke-is-preemptible": "true"
+}

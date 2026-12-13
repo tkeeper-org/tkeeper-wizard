@@ -1,15 +1,18 @@
 apiVersion: v2
 name: tkeeper
-description: TKeeper threshold signing cluster with per-peer identities, mTLS SPKI pins and Shamir sealing
+description: TKeeper threshold signing with Hub as the single entry point, SPKI-pinned peer identities and Shamir sealing
 type: application
-version: 0.1.0
-appVersion: "4.2.0"
+version: 0.3.0
+appVersion: "5.0.0-rc.1"
 kubeVersion: ">=1.27.0-0"
 home: https://tkeeper.org
 sources:
   - https://github.com/tkeeper-org/tkeeper-wizard
   - https://github.com/tkeeper-org/tkeeper
+  - https://github.com/tkeeper-org/tkeeper-hub
 keywords:
   - mpc
   - threshold-signatures
   - key-management
+annotations:
+  charts.openshift.io/name: TKeeper

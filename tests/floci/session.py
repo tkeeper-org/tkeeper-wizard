@@ -1,0 +1,118 @@
+"""Run inside the disposable Hub pod. Secrets and shares only travel over stdin/stdout."""
+
+import base64
+import json
+import ssl
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+
+HUB = "http://localhost:4174"
+TOKEN = "/protocol/openid-connect/token"
+PERMISSIONS = ["tkeeper.system.init", "tkeeper.system.unseal", "tkeeper.dkg.create",
+               "tkeeper.key.*.public", "tkeeper.key.*.sign", "tkeeper.key.*.verify"]
+params = json.load(sys.stdin)
+SSO = params.get("sso", "https://demo-keycloak.wizard-smoke.svc:8443")
+ADMIN = SSO + "/admin/realms/tkeeper"
+context = ssl.create_default_context(cadata=params["trust"])
+
+
+def call(url, token=None, body=None, form=None):
+    headers = {"Accept": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    data = None
+    if form:
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+        data = urllib.parse.urlencode(form).encode()
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body).encode()
+    if url.endswith("/signatures"):
+        headers["Idempotency-Key"] = uuid.uuid4().hex
+    try:
+        req = urllib.request.Request(url, data, headers)
+        with urllib.request.urlopen(req, context=context, timeout=90) as result:
+            return json.loads(result.read() or "{}")
+    except urllib.error.HTTPError as error:
+        detail = json.loads(error.read() or "{}")
+        sys.exit(f"{url}: HTTP {error.code}, {detail.get('code', detail.get('error'))}")
+
+
+def provision():
+    admin = call(SSO + "/realms/master" + TOKEN, form={
+        "grant_type": "password", "client_id": "admin-cli", "username": "admin",
+        "password": base64.b64decode(params["admin"]).decode(),
+    })["access_token"]
+    clients = ADMIN + "/clients"
+    keeper = call(clients + "?clientId=tkeeper", admin)[0]["id"]
+    hub = call(clients + "?clientId=tkeeper-hub", admin)[0]
+    client = "wizard-" + uuid.uuid4().hex
+    mappers = [dict(name=m["name"], protocol=m["protocol"], protocolMapper=m["protocolMapper"],
+                    config=m["config"]) for m in hub["protocolMappers"] if m["protocolMapper"] == "oidc-audience-mapper"]
+    call(clients, admin, {"clientId": client, "serviceAccountsEnabled": True, "standardFlowEnabled": False,
+                          "publicClient": False, "protocolMappers": mappers})
+    machine = call(clients + "?clientId=" + client, admin)[0]["id"]
+    account = call(clients + "/" + machine + "/service-account-user", admin)["id"]
+    roles = clients + "/" + keeper + "/roles"
+    for role in PERMISSIONS:
+        if not call(roles + "?search=" + role, admin):
+            call(roles, admin, {"name": role})
+    granted = [role for role in call(roles, admin) if role["name"] in PERMISSIONS]
+    call(ADMIN + "/users/" + account + "/role-mappings/clients/" + keeper, admin, granted)
+    secret = call(clients + "/" + machine + "/client-secret", admin)["value"]
+    return {"grant_type": "client_credentials", "client_id": client, "client_secret": secret}
+
+
+def wait_ready(hub):
+    for _ in range(30):
+        peers = hub("system/peers")["items"]
+        if len(peers) == params["count"] and all(peer["ready"] for peer in peers):
+            return
+        time.sleep(2)
+    sys.exit("Hub did not report all initialized peers ready")
+
+
+def sign_and_verify(hub):
+    wait_ready(hub)
+    artifact = {"scheme": "ECDSA", "hash": "SHA256", "data64": "aGVsbG8="}
+    command = {"type": "arbitrary", "artifact": artifact}
+    result = hub("signatures", {"keyId": "wizard-test", "command": dict(command, authorityId="arbitrary")})
+    verified = hub("signatures/verify", {"keyId": "wizard-test", "command": command,
+                                         "signature64": result["signature64"]})
+    if not verified["valid"]:
+        sys.exit("Keeper signature did not verify")
+
+
+def exercise():
+    credentials = params.get("credentials") or provision()
+    token = call(SSO + "/realms/tkeeper" + TOKEN, form=credentials)["access_token"]
+
+    def hub(path, data=None):
+        return call(HUB + "/v1/" + path, token, data)
+
+    peers = hub("system/peers")["items"]
+    if len(peers) != params["count"]:
+        sys.exit("Hub returned the wrong number of peers")
+    if "pgp" in params:
+        shares = [hub(f"system/initialize?peerId=demo-{i}", {"pgp": params["pgp"]})["shares64"]
+                  for i in range(1, len(peers) + 1)]
+        wait_ready(hub)
+        hub("keys", {"keyId": "wizard-test", "algorithm": "SECP256K1", "authorities": ["arbitrary"]})
+        sign_and_verify(hub)
+        return {"credentials": credentials, "shares": shares}
+
+    for peer, shares in params.get("unseal", {}).items():
+        for progress, share in enumerate(shares, 1):
+            result = hub(f"system/unseal?peerId=demo-{peer}", {"payload64": share})
+            if result["ready"] != (progress == 2):
+                sys.exit("Keeper did not enforce 2-of-3 unseal")
+    sign_and_verify(hub)
+    return {}
+
+
+print(json.dumps(exercise()))

@@ -1,0 +1,131 @@
+{
+  "placeholders": {
+    "chart": "Chart reference passed to helm, such as a path or an OCI reference",
+    "values": "The complete values file of this installation",
+    "release": "Helm release name",
+    "namespace": "Release namespace",
+    "cluster": "cluster.name",
+    "peer": "Peer id",
+    "peerNamespace": "Namespace of that peer"
+  },
+  "lockedAfterInstall": {
+    "setup": ["setup"],
+    "evaluation": ["evaluation"],
+    "edition": ["edition"],
+    "threshold": ["cluster.threshold"],
+    "total": ["cluster.peers"],
+    "local": ["cluster.name", "localPeers", "cluster.peers[].namespace"],
+    "storage": ["storage.className", "storage.size", "storage.accessModes"],
+    "createFor": ["storage.createFor"],
+    "database": ["hub.database.url", "hub.database.existingSecret", "postgres.storage.className", "postgres.storage.size"],
+    "seal": ["seal.shamir.total", "seal.shamir.threshold"],
+    "hubHost": ["hub.host"],
+    "registry": ["hub.oci.host"],
+    "boot": ["bootToken.existingSecret", "bootToken.key"],
+    "registrySecret": ["hub.oci.existingSecret"],
+    "keycloak": ["keycloak.enabled", "keycloak.host", "keycloak.realm"]
+  },
+  "operations": [
+    {
+      "id": "install",
+      "title": "Install",
+      "setups": ["solo", "cluster", "federation"],
+      "steps": [
+        { "run": "helm lint {chart} -f {values} --strict" },
+        { "run": "helm install {release} {chart} -n {namespace} --create-namespace -f {values}" },
+        { "run": "kubectl rollout status -n {namespace} deploy/{cluster}-hub --timeout=10m" },
+        { "run": "helm test {release} -n {namespace} --logs" }
+      ],
+      "verified": ["evaluation", "hardened", "federation"]
+    },
+    {
+      "id": "exchange-certificates",
+      "title": "Exchange peer certificates with the other parties",
+      "setups": ["federation"],
+      "steps": [
+        { "run": "kubectl get configmap {cluster}-{peer}-identity -n {peerNamespace} -o jsonpath='{.data.tls\\.crt}'" },
+        { "run": "kubectl get configmap {cluster}-{peer}-identity -n {peerNamespace} -o jsonpath='{.data.spki-sha256}'" },
+        { "values": ["cluster.peers[].certificate", "cluster.peers[].spkiSha256"], "note": "Verify every fingerprint with its party over an independent channel" },
+        { "run": "helm upgrade {release} {chart} -n {namespace} -f {values}" },
+        { "run": "kubectl delete pod {cluster}-{peer}-0 -n {peerNamespace}", "each": "localPeers", "note": "Peers are not initialized yet, so nothing needs unsealing. After initialization follow restart-peer instead" }
+      ],
+      "verified": ["federation"]
+    },
+    {
+      "id": "record-pins",
+      "title": "Record verified peer fingerprints",
+      "setups": ["solo", "cluster", "federation"],
+      "steps": [
+        { "run": "helm test {release} -n {namespace} --logs" },
+        { "values": ["cluster.peers[].spkiSha256"] },
+        { "run": "helm upgrade {release} {chart} -n {namespace} -f {values}" }
+      ],
+      "verified": ["federation"]
+    },
+    {
+      "id": "initialize",
+      "title": "Initialize peers and distribute encrypted shares",
+      "setups": ["solo", "cluster", "federation"],
+      "steps": [
+        { "hub": "System: initialize each new peer once with the custodians' OpenPGP keys" },
+        { "hub": "Create a key and confirm a test signature" }
+      ],
+      "verified": ["evaluation", "hardened", "federation"]
+    },
+    {
+      "id": "upgrade",
+      "title": "Change settings or the chart version",
+      "setups": ["solo", "cluster", "federation"],
+      "steps": [
+        { "run": "helm upgrade {release} {chart} -n {namespace} -f {values} --dry-run=server" },
+        { "run": "helm upgrade {release} {chart} -n {namespace} -f {values}" },
+        { "run": "helm test {release} -n {namespace} --logs" }
+      ],
+      "note": "Running keepers keep their pods. Settings in lockedAfterInstall are refused. helm test reports peers waiting for a restart",
+      "verified": ["evaluation", "hardened"]
+    },
+    {
+      "id": "restart-peer",
+      "title": "Restart one peer",
+      "setups": ["solo", "cluster", "federation"],
+      "steps": [
+        { "run": "kubectl delete pod {cluster}-{peer}-0 -n {peerNamespace}" },
+        { "run": "kubectl wait pod/{cluster}-{peer}-0 -n {peerNamespace} --for=jsonpath='{.status.containerStatuses[0].started}'=true --timeout=5m" },
+        { "hub": "System: custodians unseal the peer with its original shares" },
+        { "hub": "Confirm a test signature before restarting the next peer" }
+      ],
+      "note": "One peer at a time. A solo peer stops signing until it is unsealed",
+      "verified": ["evaluation", "hardened", "federation"]
+    },
+    {
+      "id": "recover-share",
+      "title": "Recover a damaged share",
+      "setups": ["cluster", "federation"],
+      "steps": [
+        { "values": ["recoveryPeers"], "note": "The target and its helpers" },
+        { "run": "helm upgrade {release} {chart} -n {namespace} -f {values}" },
+        { "run": "kubectl delete pod {cluster}-{peer}-0 -n {peerNamespace}", "each": "recoveryPeers" },
+        { "hub": "Run the recovery ceremony" },
+        { "values": ["recoveryPeers"], "note": "Empty the list" },
+        { "run": "helm upgrade {release} {chart} -n {namespace} -f {values}" },
+        { "run": "kubectl delete pod {cluster}-{peer}-0 -n {peerNamespace}", "each": "recoveryPeers" }
+      ],
+      "verified": []
+    },
+    {
+      "id": "uninstall",
+      "title": "Uninstall and keep the data",
+      "setups": ["solo", "cluster", "federation"],
+      "steps": [
+        { "run": "helm uninstall {release} -n {namespace} --wait" }
+      ],
+      "note": "Peer and database volumes and peer identities stay. A new install refuses to reuse them",
+      "verified": ["evaluation", "hardened"]
+    }
+  ],
+  "verification": {
+    "evaluation": "Floci EKS (ai), GKE (digital-assets, one namespace per peer), AKS (agentic-finance) and OKE (pki, solo) with evaluation true",
+    "hardened": "Floci EKS with evaluation false: tainted keeper pool, one peer per node and zone, public Hub and Keycloak hosts, Gateway API routes",
+    "federation": "Floci AKS: three parties in separate namespaces, one release and one peer each, NetworkPolicy between parties"
+  }
+}

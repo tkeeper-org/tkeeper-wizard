@@ -1,0 +1,58 @@
+name: Wizard
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - check: chart
+          - check: eks
+            edition: ai
+          - check: gke
+            edition: digital-assets
+          - check: aks
+            edition: agentic-finance
+          - check: oke
+            edition: pki
+            topology: --solo
+          - check: eks
+            edition: ai
+            topology: --hardened
+          - check: aks
+            edition: digital-assets
+            topology: --federation
+    name: ${{ matrix.check }} ${{ matrix.edition }} ${{ matrix.topology }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Helm
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSLO --retry 3 https://get.helm.sh/helm-v4.1.1-linux-amd64.tar.gz
+          echo "5d4c7623283e6dfb1971957f4b755468ab64917066a8567dd50464af298f4031  helm-v4.1.1-linux-amd64.tar.gz" | sha256sum -c
+          tar -xzf helm-v4.1.1-linux-amd64.tar.gz linux-amd64/helm
+          echo "$RUNNER_TEMP/linux-amd64" >> "$GITHUB_PATH"
+      - name: Validate chart and identities
+        if: matrix.check == 'chart'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          source "$RUNNER_TEMP/venv/bin/activate"
+          pip install --only-binary=:all: PyYAML==6.0.3
+          python3 -m unittest discover -s tests -v
+          helm package charts/tkeeper -d "$RUNNER_TEMP"
+          helm template demo "$RUNNER_TEMP"/tkeeper-*.tgz -f charts/tkeeper/examples/evaluation.yaml > /dev/null
+      - name: Test deployment, upgrade and peer replacement
+        if: matrix.check != 'chart'
+        run: |
+          python3 tests/floci_deploy.py ${{ matrix.check }} --docker-context default \
+            --edition ${{ matrix.edition }} ${{ matrix.topology }}

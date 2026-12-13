@@ -1,0 +1,206 @@
+{{- /*
+The setup Job makes every secret and internal identity once, so renders stay free of random values.
+Pods that need them wait until they exist.
+*/ -}}
+{{- $root := . -}}
+{{- $name := printf "%s-setup" .Values.cluster.name -}}
+{{- $releaseNs := .Release.Namespace -}}
+{{- $peerNs := include "tkeeper.peerNamespaces" . | fromJsonArray -}}
+{{- $bundledPostgres := eq (include "tkeeper.bundledPostgres" .) "true" -}}
+{{- $labels := include "tkeeper.commonLabels" . | fromYaml -}}
+{{- $_ := set $labels "app.kubernetes.io/managed-by" "tkeeper-setup" -}}
+{{- $_ := unset $labels "helm.sh/chart" -}}
+{{- $_ := unset $labels "app.kubernetes.io/version" -}}
+
+{{- $credentials := include "tkeeper.credentials" . | fromJson -}}
+{{- $secrets := $credentials.secrets -}}
+{{- $identities := $credentials.identities -}}
+{{- /* Each namespace trusts only the internal services its pods call. */ -}}
+{{- $trustByNs := dict -}}
+{{- range $peerNs -}}
+{{- $_ := set $trustByNs . (ternary (list "hub" "keycloak") (list "hub") $root.Values.keycloak.enabled) -}}
+{{- end -}}
+{{- $releaseTrust := list "hub" -}}
+{{- if .Values.keycloak.enabled }}{{ $releaseTrust = append $releaseTrust "keycloak" }}{{ end -}}
+{{- if $bundledPostgres }}{{ $releaseTrust = append $releaseTrust "postgres" }}{{ end -}}
+{{- $_ := set $trustByNs $releaseNs (concat $releaseTrust (get $trustByNs $releaseNs | default list) | uniq | sortAlpha) -}}
+{{- $trust := list -}}
+{{- range $ns, $certificates := $trustByNs -}}
+{{- $trust = append $trust (dict "name" (include "tkeeper.internalTrustName" $root) "namespaces" (list $ns) "certificates" (sortAlpha $certificates)) -}}
+{{- end -}}
+
+{{- $spec := dict "labels" $labels "secrets" $secrets "identities" $identities "trust" $trust -}}
+{{- $scripts := print (.Files.Get "files/setup.py") (.Files.Get "files/tkeeper_common.py") -}}
+{{- $job := list $spec $scripts .Values.toolsImage .Values.image.pullSecrets .Values.hub.nodeSelector .Values.hub.tolerations (include "tkeeper.openshift" .) (include "tkeeper.commonLabels" .) -}}
+{{- $revision := $job | toJson | sha256sum | trunc 12 -}}
+
+{{- $targets := keys $trustByNs | sortAlpha -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ $releaseNs }}
+  labels:
+    {{- include "tkeeper.componentLabels" (dict "root" . "component" "setup") | nindent 4 }}
+automountServiceAccountToken: false
+{{- range $ns := $targets }}
+{{- $secretNames := list -}}
+{{- range $secrets }}{{ if has $ns .namespaces }}{{ $secretNames = append $secretNames .name }}{{ end }}{{ end -}}
+{{- range $identities }}{{ if eq $ns .namespace }}{{ $secretNames = append $secretNames .name }}{{ end }}{{ end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tkeeper.componentLabels" (dict "root" $root "component" "setup") | nindent 4 }}
+rules:
+  {{- with $secretNames }}
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: {{ toJson . }}
+    verbs: [get, patch]
+  {{- end }}
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ include "tkeeper.internalTrustName" $root }}]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tkeeper.componentLabels" (dict "root" $root "component" "setup") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $releaseNs }}
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ $releaseNs }}
+  labels:
+    {{- include "tkeeper.componentLabels" (dict "root" . "component" "setup") | nindent 4 }}
+data:
+  setup.py: |
+    {{- .Files.Get "files/setup.py" | nindent 4 }}
+  tkeeper_common.py: |
+    {{- .Files.Get "files/tkeeper_common.py" | nindent 4 }}
+---
+# Named after its input, so a changed input runs a new Job. Reruns are harmless: nothing that
+# exists is regenerated.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}-{{ $revision }}
+  namespace: {{ $releaseNs }}
+  labels:
+    {{- include "tkeeper.componentLabels" (dict "root" . "component" "setup") | nindent 4 }}
+spec:
+  backoffLimit: 10
+  activeDeadlineSeconds: 900
+  template:
+    metadata:
+      labels:
+        {{- include "tkeeper.componentLabels" (dict "root" . "component" "setup") | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "tkeeper.podSecurityContext" (dict "root" . "uid" 185 "gid" 185) | nindent 8 }}
+      {{- with .Values.hub.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.hub.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: setup
+          image: {{ include "tkeeper.imageRef" (dict "root" . "field" "toolsImage" "image" .Values.toolsImage) }}
+          imagePullPolicy: {{ .Values.toolsImage.pullPolicy }}
+          command: ["python3", "-I", "/etc/tkeeper/setup/setup.py"]
+          env:
+            - { name: SETUP_JSON, value: {{ $spec | toJson | quote }} }
+            - { name: HOME, value: /tmp }
+          securityContext:
+            {{- include "tkeeper.containerSecurityContext" . | nindent 12 }}
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 128Mi }
+          volumeMounts:
+            - { name: scripts, mountPath: /etc/tkeeper/setup, readOnly: true }
+            - { name: kube-api, mountPath: /var/run/secrets/tkeeper, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: scripts
+          configMap: { name: {{ $name }} }
+        - name: tmp
+          emptyDir: { medium: Memory, sizeLimit: 8Mi }
+        - name: kube-api
+          projected:
+            sources:
+              - serviceAccountToken: { path: token, expirationSeconds: 600 }
+              - configMap: { name: kube-root-ca.crt, items: [{ key: ca.crt, path: ca.crt }] }
+{{- if .Values.networkPolicy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ $releaseNs }}
+  labels:
+    {{- include "tkeeper.componentLabels" (dict "root" . "component" "setup") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "tkeeper.componentSelector" (dict "root" . "component" "setup") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+    - ports:
+        {{- range .Values.networkPolicy.egress.kubeApiPorts }}
+        - { port: {{ . }}, protocol: TCP }
+        {{- end }}
+      to:
+        {{- toYaml .Values.networkPolicy.egress.kubeApi | nindent 8 }}
+{{- end }}
+{{- if .Values.trust.caBundle }}
+{{- range append $peerNs $releaseNs | uniq }}
+---
+# Certificate authorities from trust.caBundle.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $root.Values.cluster.name }}-trust
+  namespace: {{ . }}
+  labels:
+    {{- include "tkeeper.commonLabels" $root | nindent 4 }}
+data:
+  ca.pem: |
+    {{- $root.Values.trust.caBundle | nindent 4 }}
+{{- end }}
+{{- end }}

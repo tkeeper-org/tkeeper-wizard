@@ -1,39 +1,60 @@
-# Deployment tier. The chart refuses to render settings that the tier does not allow.
-#   sandbox     evaluation; peers may share nodes, no eviction protection is required
-#   team        one cluster; every peer on its own node of a dedicated node pool
-#   production  team rules plus a digest-pinned image and peers in other admin domains
-tier: sandbox
+# Who controls the key. The chart refuses to render peers that do not fit the setup.
+#   solo        one keeper: 1-of-1
+#   cluster     threshold peers on separate nodes of this cluster, all installed by this release
+#   federation  threshold peers split between independent parties; each party installs fewer
+#               peers than cluster.threshold, so no party signs alone
+# cluster and federation need 1 < cluster.threshold < peers, so a lost peer can be recovered.
+setup: cluster
 
-# Image profile: the build-time feature set of the keeper image.
-#   core            identities, Edict policy, OCI authorities, MCP governance through Hub
-#   digital-assets  core + Bitcoin, EVM, Tron, XRP, Solana, XLM transaction authorities + ECIES
-#   payments        core + AP2 and MC VI payment authorities
-#   pki             core + X.509 certificate authority
-profile: core
+# Trial install on a laptop or a shared test cluster. Turns off the infrastructure checks:
+# dedicated node pool, one peer per node, no spot capacity, eviction protection, NetworkPolicy,
+# digest-pinned images, a public Hub host and at least two custodians per unseal.
+# Hub is reached through kubectl port-forward. Never hold real keys in it.
+evaluation: false
+
+# Product edition: selects the keeper image.
+#   ai                core + mandate + AP2 and Mastercard VI payment authorities
+#   digital-assets    core + mandate + Bitcoin, EVM, Tron, XRP, Solana and Stellar authorities
+#   agentic-finance   ai + digital-assets
+#   pki               core + mandate + X.509 certificate authority, ECC and ML-DSA keys
+edition: ai
+
+# Local peer IDs taking part in a share recovery ceremony. Leave empty for normal operation.
+recoveryPeers: []
 
 image:
-  repository: ghcr.io/tkeeper-org/tkeeper
-  # Defaults to "<appVersion>-<profile>".
+  # Defaults to quay.io/tkeeper/keeper-<edition>.
+  repository: ""
+  # Defaults to the chart appVersion.
   tag: ""
-  # sha256 digest of the image. Required by the production tier.
+  # Release digests are bundled. Supply the digest for any custom repository or tag.
   digest: ""
   pullPolicy: IfNotPresent
   pullSecrets: []
 
+# Python and OpenSSL for setup, peer certificate handling and helm test.
+toolsImage:
+  repository: docker.io/library/python
+  tag: 3.14.11-slim-trixie
+  digest: sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e
+  pullPolicy: IfNotPresent
+
 cluster:
   # Short name used in resource names and labels.
   name: tkeeper
-  # Signatures need `threshold` of the listed peers. Use 1 with a single peer for mono mode.
+  # Signatures need `threshold` of the listed peers. The solo setup uses 1 with a single peer.
   threshold: 2
-  # Every peer of the cluster, including peers installed by other releases.
+  # Every peer of the cluster, including peers installed by other parties.
   # Peer ids start at 1 and must be consecutive.
   peers:
     - id: 1
     - id: 2
     - id: 3
-  # Example of a peer running in another cluster or cloud account:
+  # Example of a peer installed by another party:
   #   - id: 3
   #     internalUrl: https://keeper-3.partner.example.com:9090
+  #     # Public API that Hub calls.
+  #     publicUrl: https://keeper-3.partner.example.com:8080
   #     # PEM certificate the remote peer published. Until it is set, local peers wait for it.
   #     certificate: |
   #       -----BEGIN CERTIFICATE-----
@@ -43,12 +64,16 @@ cluster:
   #
   # Per-peer fields for peers installed by this release:
   #   namespace: tkeeper-1          defaults to the release namespace
-  #   coordinator: true             false turns off session-starting endpoints
   #   extraSans: []                 DNS names added to the peer certificate
   #   internal:                     cross-cluster exposure of the internal API
   #     service: { type: LoadBalancer, annotations: {}, loadBalancerSourceRanges: [] }
-  #   public:
-  #     service: { type: ClusterIP, annotations: {} }
+  #   public:                       cross-cluster exposure of the public API to other parties' Hubs
+  #     service: { type: LoadBalancer, annotations: {}, loadBalancerSourceRanges: [] }
+
+  # Peers allowed to start operations. Every other peer still takes part in operations but
+  # cannot start one, and Hub never sends it a request. Empty: every peer. Must contain peer 1,
+  # which orders approver registry changes.
+  initiators: []
 
 # Ids of the peers this release installs. Empty means every peer in cluster.peers.
 localPeers: []
@@ -63,46 +88,66 @@ seal:
     total: 3
     threshold: 2
 
+trust:
+  # PEM certificate authorities trusted in addition to the system CAs: by keepers for JWKS,
+  # OCI and PDP connections, and by Hub for OIDC and for peers with publicTls.mode secret.
+  # Keepers apply a change without a restart; Hub restarts. Add a new CA next to the old one.
+  caBundle: ""
+
 auth:
-  jwt:
-    # Identity provider preset: auth0, entra, keycloak, cognito or custom.
-    preset: custom
-    issuer: ""
-    # HTTPS JWKS URL of the identity provider.
-    jwksUrl: ""
-    audience: tkeeper
-    refresh: 15m
-    clockSkew: 15s
-    # keycloak preset: client whose roles carry tkeeper.* permissions.
-    keycloakClient: ""
-    # cognito preset: group name prefix mapped to permissions, for example "prod:".
-    cognitoGroupPrefix: ""
-    # auth.jwt.claims block. Overrides the preset when set.
-    claims: {}
-    # PEM bundle trusted for the JWKS endpoint in addition to the system CAs.
-    caBundle: ""
+  # Identity providers whose access tokens keepers and Hub accept, rendered into both so they
+  # cannot drift. Every keeper of a cluster needs the same list in the same order, so in setup
+  # federation all parties use one list. The first issuer may go without a subjectPrefix and a
+  # limit. Every later one is for agents, services or another party: it needs a subjectPrefix
+  # and a permission limit. With keycloak.enabled the bundled Keycloak comes first, or takes the
+  # place of an entry with `bundled: true`.
+  issuers: []
+  #  - issuer: https://login.microsoftonline.com/<tenant-id>/v2.0
+  #    # auth0, entra, keycloak, cognito or custom: how permissions are read from the token.
+  #    preset: entra
+  #    # HTTPS JWKS URL. Keepers verify signatures with it.
+  #    jwksUrl: https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys
+  #    # Base URL of OIDC discovery for Hub. Defaults to issuer. May be an internal address.
+  #    discoveryUrl: ""
+  #    audience: tkeeper
+  #    # Prepended to `sub`. Required for every issuer after the first.
+  #    subjectPrefix: ""
+  #    # Ceiling on the permissions this issuer's tokens can grant, such as
+  #    # [tkeeper.key.agent-*.sign]. Required for every issuer after the first.
+  #    limit: []
+  #    # Claims that must equal these values, for example { token_use: access }.
+  #    requiredClaims: {}
+  #    # keycloak preset: client whose roles carry tkeeper.* permissions.
+  #    keycloakClient: ""
+  #    # cognito preset: group name prefix mapped to permissions, for example "prod:".
+  #    cognitoGroupPrefix: ""
+  #    # auth.jwt.claims block for keepers. Overrides the preset when set.
+  #    claims: {}
+  # Issuer people sign in to this Hub with. Defaults to the bundled Keycloak, else the first
+  # issuer. In setup federation each party names its own.
+  hubIssuer: ""
+  refresh: 15m
+  # Keeper rejects tokens if the last successful JWKS fetch is older than this.
+  # Must exceed refresh and be at most 7d.
+  jwksMaxAge: 24h
+  clockSkew: 15s
+  # OIDC client the Hub web app signs in with at the primary issuer.
+  hubClientId: tkeeper-hub
 
 bootToken:
-  # Secret holding the shared peer enrollment token. Every peer of the cluster,
-  # in every cluster, must use the same token. Required when peers run in several
-  # clusters or when the chart is rendered by GitOps tooling.
+  # Secret with the shared peer enrollment token. Created by the setup Job when empty.
+  # Federation: every party uses the same Secret, handed over out of band.
   existingSecret: ""
   key: token
 
 oras:
-  # Registries holding Edict authorities, as host[:port]. An empty list denies all OCI pulls.
+  # Extra registries holding Edict authorities, as host[:port]. Hub's registry is always allowed.
   allowedRegistries: []
-  insecure: false
   # registry -> { tokenOrigins: [], downloadOrigins: [] }
   registries: {}
-  # Secret with `username` and `password` keys for registry access.
-  existingSecret: ""
 
 webauthn:
-  enabled: false
-  rpId: ""
   rpName: TKeeper approvals
-  origins: []
 
 audit:
   # Writes the audit log to the peer volume.
@@ -115,13 +160,16 @@ authority:
 extraConfig: ""
 
 publicTls:
-  # self    the peer identity certificate also serves the public API
-  # secret  a kubernetes.io/tls Secret per peer, named "<peer>-public-tls"; reloaded without restart
+  # self    the peer identity certificate serves the public API; Hub pins its key
+  # secret  a kubernetes.io/tls Secret per peer, named "<peer>-public-tls", from a CA Hub trusts;
+  #         reloaded without restart
   mode: self
   refreshEvery: 1m
 
 storage:
+  # Name of a Retain StorageClass. To create a new class with this name, select a provider.
   className: ""
+  createFor: ""  # eks, gke, aks or oke. OKE needs at least 50Gi per volume.
   size: 20Gi
   accessModes: [ReadWriteOnce]
 
@@ -165,25 +213,135 @@ priorityClass:
   name: ""
   value: 1000000
 
+# Hub: the single entry point to the keepers for people, agents and MCP clients.
+hub:
+  # Public host of the web app, MCP and REST API, for example hub.acme.example. Approver
+  # passkeys are bound to it: choose it once. Required unless evaluation is true.
+  host: ""
+  replicas: 2
+  image:
+    backend:
+      repository: quay.io/tkeeper/hub
+      tag: "0.2.0-rc.2"
+      digest: ""
+    frontend:
+      repository: quay.io/tkeeper/hub-frontend
+      tag: "0.2.0-rc.2"
+      digest: ""
+    pullPolicy: IfNotPresent
+  # Browser origins allowed to call MCP, besides Hub itself.
+  mcpAllowedOrigins: []
+  oci:
+    # Public host of Hub's authority registry, for example oci.acme.example. Required in
+    # setup federation, where other parties' peers pull from it. Solo and cluster use the
+    # in-cluster address. Authority references keep this host: do not change it later.
+    host: ""
+    repository: tkeeper/authorities
+    # Secret with `username` and `password` for registry reads. Created by the setup Job when
+    # empty. Federation: every party uses the same Secret, handed over out of band.
+    existingSecret: ""
+  database:
+    # JDBC URL of an external PostgreSQL 18 with pg_trgm. Empty: the bundled postgres.
+    # Use sslmode=verify-full.
+    url: ""
+    # Secret with `username` and `password` for the external database.
+    existingSecret: ""
+  resources:
+    backend:
+      requests: { cpu: 250m, memory: 768Mi }
+      limits: { cpu: "1", memory: 768Mi }
+    frontend:
+      requests: { cpu: 50m, memory: 128Mi }
+      limits: { cpu: 500m, memory: 128Mi }
+  nodeSelector: {}
+  tolerations: []
+  podAnnotations: {}
+
+# Bundled Keycloak, for organizations without their own identity provider. It becomes the
+# primary issuer: realm `tkeeper` with the Hub client and a `tkeeper` client whose roles,
+# named after permissions such as tkeeper.key.*.sign, are the users' permissions.
+keycloak:
+  enabled: false
+  # Public host of the sign-in pages, for example sso.acme.example. Required unless evaluation.
+  # Only /realms/ and /resources/ are routed to it. The admin console stays private:
+  # kubectl port-forward, then https://localhost:8443/admin/.
+  host: ""
+  realm: tkeeper
+  image:
+    repository: quay.io/keycloak/keycloak
+    tag: "26.8.2"
+    digest: ""
+    pullPolicy: IfNotPresent
+  resources:
+    requests: { cpu: 250m, memory: 1Gi }
+    limits: { cpu: "1", memory: 1Gi }
+
+# Bundled PostgreSQL for Hub and Keycloak. Not used by Hub when hub.database.url is set.
+postgres:
+  image:
+    repository: docker.io/library/postgres
+    tag: 18-alpine
+    digest: sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+    pullPolicy: IfNotPresent
+  storage:
+    className: ""
+    size: 10Gi
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits: { cpu: "1", memory: 512Mi }
+
+# How people and agents reach Hub and Keycloak. The edge re-encrypts to the pods, which serve
+# their own TLS certificates made at install.
+edge:
+  # gateway  HTTPRoutes and BackendTLSPolicies attached to an existing Gateway
+  # ingress  Ingress objects; configure re-encryption with the controller's annotations
+  # none     routes are created elsewhere
+  type: gateway
+  gateway:
+    # Gateways with an HTTPS listener for hub.host (and keycloak.host, hub.oci.host).
+    parentRefs: []
+    #  - { name: public, namespace: gateway-system, sectionName: https }
+  ingress:
+    className: ""
+    annotations: {}
+    # kubernetes.io/tls Secret with the public certificate for every host.
+    tlsSecretName: ""
+
 networkPolicy:
   enabled: true
   public:
-    # NetworkPolicy peers allowed to reach the public API. Default: every pod in the cluster.
-    from:
-      - namespaceSelector: {}
+    # Sources besides Hub allowed to reach peer public APIs: other parties' Hubs in federation.
+    from: []
   internal:
     # Sources of remote peer traffic, for example [{ ipBlock: { cidr: 203.0.113.10/32 } }].
     from: []
+  edge:
+    # Where the Gateway or Ingress controller runs. Allowed to reach Hub and Keycloak.
+    from:
+      - namespaceSelector: {}
   egress:
-    # Destinations for HTTPS egress (JWKS, OCI registry, Kubernetes API).
-    httpsTo:
+    # Kubernetes API for the peer init container and Hub's peer certificate reader.
+    # Narrow it to the API server address: kubectl get endpoints kubernetes -n default.
+    kubeApi:
       - ipBlock:
           cidr: 0.0.0.0/0
           except: [169.254.169.254/32]
-    httpsPorts: [443, 6443]
+    kubeApiPorts: [443, 6443]
+    # HTTPS destinations outside the cluster: external identity providers, registries, PDPs.
+    # Opened only when an external issuer or registry is configured, or when `always` is true.
+    internet:
+      always: false
+      to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16]
+      ports: [443]
     # Remote peer internal endpoints, as NetworkPolicy peers.
     remotePeers: []
     extra: []
+
+# auto: detect OpenShift and let its SCC assign user and group ids.
+openshift: auto
 
 serviceAccount:
   annotations: {}
@@ -192,5 +350,5 @@ podAnnotations: {}
 podLabels: {}
 
 preflight:
-  # helm test reads node and storage class labels to check peer placement.
+  # helm test checks node labels and the reclaim policy of bound volumes.
   clusterRead: true

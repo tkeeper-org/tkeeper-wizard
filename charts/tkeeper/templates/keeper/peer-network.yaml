@@ -3,6 +3,10 @@
 {{- $root := . -}}
 {{- $mono := eq (include "tkeeper.mono" .) "true" -}}
 {{- $np := .Values.networkPolicy -}}
+{{- $releaseNamespace := dict "kubernetes.io/metadata.name" .Release.Namespace -}}
+{{- $hub := dict "namespaceSelector" (dict "matchLabels" $releaseNamespace) "podSelector" (dict "matchLabels" (include "tkeeper.componentSelector" (dict "root" . "component" "hub") | fromYaml)) -}}
+{{- $keycloak := dict "namespaceSelector" (dict "matchLabels" $releaseNamespace) "podSelector" (dict "matchLabels" (include "tkeeper.componentSelector" (dict "root" . "component" "keycloak") | fromYaml)) -}}
+{{- $preflight := dict "namespaceSelector" (dict "matchLabels" $releaseNamespace) "podSelector" (dict "matchLabels" (dict "tkeeper.org/preflight" .Values.cluster.name)) -}}
 {{- $remotePorts := list -}}
 {{- range $model.remote -}}
 {{- $host := (urlParse .internalUrl).host -}}
@@ -14,10 +18,11 @@
 {{- $others := list -}}
 {{- range $model.local -}}
 {{- if ne (int .id) (int $peer.id) -}}
-{{- $others = append $others (dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" .namespace)) "podSelector" (dict "matchLabels" (dict "app.kubernetes.io/name" "tkeeper" "tkeeper.org/cluster" $root.Values.cluster.name "tkeeper.org/peer" (toString (int .id))))) -}}
+{{- $others = append $others (dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" .namespace)) "podSelector" (dict "matchLabels" (include "tkeeper.peerSelector" (dict "root" $root "peer" .) | fromYaml))) -}}
 {{- end -}}
 {{- end }}
 ---
+# Everything not listed is denied, including the cloud metadata address.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -31,15 +36,13 @@ spec:
       {{- include "tkeeper.peerSelector" (dict "root" $root "peer" $peer) | nindent 6 }}
   policyTypes: [Ingress, Egress]
   ingress:
+    # Public API: Hub, helm test, and other parties' Hubs in federation.
     - ports: [{ port: 8080, protocol: TCP }]
       from:
+        {{- toYaml (list $hub $preflight) | nindent 8 }}
         {{- with $np.public.from }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
-        - namespaceSelector:
-            matchLabels: { kubernetes.io/metadata.name: {{ $root.Release.Namespace }} }
-          podSelector:
-            matchLabels: { tkeeper.org/preflight: {{ $root.Values.cluster.name | quote }} }
     {{- if and (not $mono) (or $others $np.internal.from) }}
     - ports: [{ port: 9090, protocol: TCP }]
       from:
@@ -52,6 +55,13 @@ spec:
     {{- end }}
   egress:
     - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+    # Hub's authority registry.
+    - ports: [{ port: 8443, protocol: TCP }]
+      to:
+        - {{ toJson $hub }}
+        {{- if $root.Values.keycloak.enabled }}
+        - {{ toJson $keycloak }}
+        {{- end }}
     {{- if $others }}
     - ports: [{ port: 9090, protocol: TCP }]
       to:
@@ -65,13 +75,21 @@ spec:
       to:
         {{- toYaml $np.egress.remotePeers | nindent 8 }}
     {{- end }}
-    {{- with $np.egress.httpsTo }}
+    # Kubernetes API, for the init container that publishes the peer certificate.
     - ports:
-        {{- range $np.egress.httpsPorts }}
+        {{- range $np.egress.kubeApiPorts }}
         - { port: {{ . }}, protocol: TCP }
         {{- end }}
       to:
-        {{- toYaml . | nindent 8 }}
+        {{- toYaml $np.egress.kubeApi | nindent 8 }}
+    {{- if eq (include "tkeeper.needsInternet" $root) "true" }}
+    # External identity providers, registries and policy decision points.
+    - ports:
+        {{- range $np.egress.internet.ports }}
+        - { port: {{ . }}, protocol: TCP }
+        {{- end }}
+      to:
+        {{- toYaml $np.egress.internet.to | nindent 8 }}
     {{- end }}
     {{- with $np.egress.extra }}
     {{- toYaml . | nindent 4 }}
