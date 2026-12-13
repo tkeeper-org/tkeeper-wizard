@@ -24,7 +24,8 @@ A Helm chart that installs TKeeper on Kubernetes: Keeper peers, Hub, and optiona
 You need a disposable cluster with dynamic storage. One node is enough. Use test keys only.
 
 ```sh
-helm install demo charts/tkeeper -n wizard --create-namespace -f charts/tkeeper/examples/evaluation.yaml
+helm install demo oci://quay.io/tkeeper/charts/tkeeper --version 1.0.0-rc.1 -n wizard --create-namespace \
+  -f https://raw.githubusercontent.com/tkeeper-org/tkeeper-wizard/v1.0.0-rc.1/charts/tkeeper/examples/evaluation.yaml
 kubectl rollout status -n wizard deploy/demo-hub --timeout=10m
 helm test demo -n wizard --logs
 ```

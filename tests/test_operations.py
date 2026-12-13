@@ -8,6 +8,8 @@ from test_chart import CHART, manifests
 
 
 CONTRACT = json.loads((CHART / "operations.json").read_text())
+CHART_VERSION = yaml.safe_load((CHART / "Chart.yaml").read_text())["version"]
+PUBLISHED = "oci://quay.io/tkeeper/charts/tkeeper"
 SCHEMA = json.loads((CHART / "values.schema.json").read_text())
 PLACEHOLDER = re.compile(r"\{([A-Za-z]+)\}")
 
@@ -63,6 +65,24 @@ class OperationsContractTest(unittest.TestCase):
             for operation, step in steps(kind):
                 with self.subTest(operation=operation["id"], command=step[kind]):
                     self.assertLessEqual(set(PLACEHOLDER.findall(step[kind])), known)
+
+    def test_chart_commands_pin_the_chart_version(self):
+        for operation, step in steps("run"):
+            if "{chart}" in step["run"]:
+                with self.subTest(operation=operation["id"], command=step["run"]):
+                    self.assertIn("{chart} --version {chartVersion} ", step["run"])
+        self.assertIn(PUBLISHED, CONTRACT["placeholders"]["chart"])
+
+    def test_documented_commands_install_this_chart_version(self):
+        root = CHART.parents[1]
+        for document in ("README.md", "docs/kubernetes.md"):
+            text = (root / document).read_text()
+            with self.subTest(document=document):
+                self.assertNotRegex(text, r"(?<![\w/])charts/tkeeper -")
+                references = re.findall(re.escape(PUBLISHED) + r" --version (\S+)", text)
+                self.assertTrue(references)
+                self.assertEqual(set(references), {CHART_VERSION})
+                self.assertLessEqual(set(re.findall(r"tkeeper-wizard/v([0-9][^/]*)/", text)), {CHART_VERSION})
 
     def test_setups_and_verification_are_declared(self):
         setups = set(SCHEMA["properties"]["setup"]["enum"])

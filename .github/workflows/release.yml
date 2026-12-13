@@ -1,0 +1,239 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  QUAY_ROBOT: tkeeper+wizard_release
+  REGISTRY: quay.io
+  CHART_PATH: tkeeper/charts
+  CHART: tkeeper
+  HELM_VERSION: 4.1.1
+  HELM_SHA256: 5d4c7623283e6dfb1971957f4b755468ab64917066a8567dd50464af298f4031
+
+jobs:
+  prepare:
+    name: Prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      revision: ${{ steps.plan.outputs.revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check the tag
+        id: plan
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${REF_NAME#v}"
+          pattern='^((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))(-rc\.[1-9][0-9]*)?$'
+          if ! [[ "$version" =~ $pattern ]]; then
+            echo "::error::Version must look like 1.2.3 or 1.2.3-rc.1, got '$version'"
+            exit 1
+          fi
+          base="${BASH_REMATCH[1]}"
+          if [ "$version" != "$base" ] && git rev-parse --verify --quiet "refs/tags/v$base" > /dev/null; then
+            echo "::error::v$base already exists. Release candidates must come before the release."
+            exit 1
+          fi
+          revision="$(git rev-parse --verify "refs/tags/v$version^{commit}")"
+          if ! git merge-base --is-ancestor "$revision" origin/main; then
+            echo "::error::Tag v$version points to $revision, which is not on main"
+            exit 1
+          fi
+          chart_yaml="$(git show "$revision:charts/tkeeper/Chart.yaml")"
+          name="$(sed -n 's/^name: *//p' <<<"$chart_yaml" | tr -d "\"' ")"
+          declared="$(sed -n 's/^version: *//p' <<<"$chart_yaml" | tr -d "\"' ")"
+          if [ "$name" != "$CHART" ] || [ "$declared" != "$version" ]; then
+            echo "::error::charts/tkeeper/Chart.yaml declares $name $declared, the tag asks for $CHART $version"
+            exit 1
+          fi
+          {
+            echo "version=$version"
+            echo "revision=$revision"
+          } >> "$GITHUB_OUTPUT"
+      - name: Refuse a version that is already published
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          token="$(curl -sSf "https://$REGISTRY/v2/auth?service=$REGISTRY&scope=repository:$CHART_PATH/$CHART:pull" | jq -r '.token // empty')"
+          status="$(curl -sS -o /dev/null -w '%{http_code}' --head \
+            -H "Authorization: Bearer $token" -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+            "https://$REGISTRY/v2/$CHART_PATH/$CHART/manifests/$VERSION")"
+          case "$status" in
+            200) echo "::error::$REGISTRY/$CHART_PATH/$CHART:$VERSION already exists. Publish a new version."; exit 1 ;;
+            404) ;;
+            401) echo "::notice::$REGISTRY/$CHART_PATH/$CHART is not readable anonymously yet; the publish job checks again" ;;
+            *) echo "::error::$REGISTRY answered HTTP $status"; exit 1 ;;
+          esac
+      - name: Wait for the Wizard checks on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ steps.plan.outputs.revision }}
+        run: |
+          set -euo pipefail
+          for _ in $(seq 80); do
+            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$REVISION&per_page=100" \
+              --jq '[.workflow_runs[] | {status, conclusion, url: .html_url}]')"
+            if jq -e 'any(.[]; .conclusion == "success")' <<<"$runs" > /dev/null; then
+              jq -r '.[] | select(.conclusion == "success") | "Wizard passed: \(.url)"' <<<"$runs" | head -n 1
+              exit 0
+            fi
+            if jq -e 'length == 0 or any(.[]; .status != "completed")' <<<"$runs" > /dev/null; then
+              sleep 30
+              continue
+            fi
+            jq -r '.[] | "\(.conclusion): \(.url)"' <<<"$runs"
+            echo "::error::Wizard did not pass on $REVISION"
+            exit 1
+          done
+          echo "::error::No finished Wizard run on $REVISION after 40 minutes. Re-run this workflow once it passes."
+          exit 1
+
+  package:
+    name: Package
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.prepare.outputs.revision }}
+      - name: Install Helm
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          curl -fsSLO --retry 3 "https://get.helm.sh/helm-v$HELM_VERSION-linux-amd64.tar.gz"
+          echo "$HELM_SHA256  helm-v$HELM_VERSION-linux-amd64.tar.gz" | sha256sum --check --strict
+          tar -xzf "helm-v$HELM_VERSION-linux-amd64.tar.gz" linux-amd64/helm
+          echo "$RUNNER_TEMP/linux-amd64" >> "$GITHUB_PATH"
+      - name: Lint every example and package the chart
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          for example in charts/tkeeper/examples/*.yaml; do
+            helm lint charts/tkeeper -f "$example" --strict
+          done
+          helm package charts/tkeeper -d "$RUNNER_TEMP/chart"
+          test -f "$RUNNER_TEMP/chart/$CHART-$VERSION.tgz"
+          sha256sum "$RUNNER_TEMP/chart/$CHART-$VERSION.tgz" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chart
+          path: ${{ runner.temp }}/chart
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish
+    needs: [prepare, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      REPOSITORY: quay.io/tkeeper/charts/tkeeper
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: chart
+          path: ${{ runner.temp }}/chart
+      - name: Install Helm
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          curl -fsSLO --retry 3 "https://get.helm.sh/helm-v$HELM_VERSION-linux-amd64.tar.gz"
+          echo "$HELM_SHA256  helm-v$HELM_VERSION-linux-amd64.tar.gz" | sha256sum --check --strict
+          tar -xzf "helm-v$HELM_VERSION-linux-amd64.tar.gz" linux-amd64/helm
+          echo "$RUNNER_TEMP/linux-amd64" >> "$GITHUB_PATH"
+      - name: Log in to Quay with a short-lived robot token
+        run: |
+          set -euo pipefail
+          # The audience must match the one set in the Quay robot federation.
+          oidc="$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=quay" | jq -r .value)"
+          echo "::add-mask::$oidc"
+          token="$(curl -sSf -u "$QUAY_ROBOT:$oidc" "https://$REGISTRY/oauth2/federation/robot/token" | jq -r '.token // empty')"
+          if [ -z "$token" ]; then
+            echo "::error::Quay returned no robot token"
+            exit 1
+          fi
+          echo "::add-mask::$token"
+          echo "::add-mask::$(printf '%s:%s' "$QUAY_ROBOT" "$token" | base64 -w0)"
+          docker login "$REGISTRY" --username "$QUAY_ROBOT" --password-stdin <<<"$token"
+          helm registry login "$REGISTRY" --username "$QUAY_ROBOT" --password-stdin <<<"$token"
+      - name: Push the chart
+        id: push
+        run: |
+          set -euo pipefail
+          basic="$(jq -r --arg registry "$REGISTRY" '.auths[$registry].auth' "$HOME/.docker/config.json")"
+          bearer="$(curl -sSf -H "Authorization: Basic $basic" \
+            "https://$REGISTRY/v2/auth?service=$REGISTRY&scope=repository:$CHART_PATH/$CHART:pull,push" | jq -r '.token // empty')"
+          echo "::add-mask::$bearer"
+          manifest() {
+            curl -sS -o /dev/null -D "$RUNNER_TEMP/headers" -w '%{http_code}' --head \
+              -H "Authorization: Bearer $bearer" -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+              "https://$REGISTRY/v2/$CHART_PATH/$CHART/manifests/$VERSION"
+          }
+          status="$(manifest)"
+          if [ "$status" = 200 ]; then
+            echo "::error::$REPOSITORY:$VERSION already exists. Publish a new version."
+            exit 1
+          elif [ "$status" != 404 ]; then
+            echo "::error::$REGISTRY answered HTTP $status for $REPOSITORY:$VERSION"
+            exit 1
+          fi
+          output="$(helm push "$RUNNER_TEMP/chart/$CHART-$VERSION.tgz" "oci://$REGISTRY/$CHART_PATH" 2>&1)"
+          echo "$output"
+          digest="$(sed -n 's/^Digest: *//p' <<<"$output")"
+          status="$(manifest)"
+          pushed="$(sed -n 's/^docker-content-digest: *//Ip' "$RUNNER_TEMP/headers" | tr -d '\r')"
+          if [ "$status" != 200 ] || [ -z "$digest" ] || [ "$pushed" != "$digest" ]; then
+            echo "::error::$REPOSITORY:$VERSION resolves to '$pushed' (HTTP $status), helm pushed '$digest'"
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          {
+            echo "### $REPOSITORY"
+            echo "Version: $VERSION"
+            echo "Digest: \`$digest\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign the chart
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "$REPOSITORY@$DIGEST"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.REPOSITORY }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      - name: Log out of Quay
+        if: always()
+        run: |
+          helm registry logout "$REGISTRY" || true
+          docker logout "$REGISTRY"

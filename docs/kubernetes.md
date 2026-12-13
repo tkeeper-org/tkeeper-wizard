@@ -90,11 +90,11 @@ Provide PostgreSQL 18 with `pg_trgm`. Set `hub.database.url` with `sslmode=verif
 
 ## Install
 
-Replace the example hosts, pool labels, storage class, network ranges and issuers. For federation, do the [federation steps](#federation) instead. Use a new release name and namespace, and don't pass `--wait`: peers stay unready until you initialize them.
+Replace the example hosts, pool labels, storage class, network ranges and issuers. For federation, do the [federation steps](#federation) instead. Use a new release name and namespace, and don't pass `--wait`: peers stay unready until you initialize them. The first command checks the values against the cluster and changes nothing.
 
 ```sh
-helm lint charts/tkeeper -f values.yaml --strict
-helm install acme charts/tkeeper -n tkeeper --create-namespace -f values.yaml
+helm install acme oci://quay.io/tkeeper/charts/tkeeper --version 1.0.0-rc.1 -n tkeeper --create-namespace -f values.yaml --dry-run=server
+helm install acme oci://quay.io/tkeeper/charts/tkeeper --version 1.0.0-rc.1 -n tkeeper --create-namespace -f values.yaml
 kubectl rollout status -n tkeeper deploy/acme-hub --timeout=10m
 helm test acme -n tkeeper --logs
 ```
@@ -120,10 +120,10 @@ Two organizations, A and B, each run one release with two peers in their own clu
 
 Before any change, confirm quorum, that custodians are available and that backups are recent: peer volumes, Hub database, Keycloak data, shared Secrets and registry artifacts. Keep backups in separate trust domains.
 
-1. Preview, then apply:
+1. Preview, then apply. `--version` is the chart version you run, or the one you move to:
    ```sh
-   helm upgrade acme charts/tkeeper -n tkeeper -f values.yaml --dry-run=server
-   helm upgrade acme charts/tkeeper -n tkeeper -f values.yaml
+   helm upgrade acme oci://quay.io/tkeeper/charts/tkeeper --version 1.0.0-rc.1 -n tkeeper -f values.yaml --dry-run=server
+   helm upgrade acme oci://quay.io/tkeeper/charts/tkeeper --version 1.0.0-rc.1 -n tkeeper -f values.yaml
    ```
    Don't use `--force`, uninstall and reinstall, delete the namespace or run pod reloaders. The release, namespace, cluster name, peer IDs, quorum, storage, edition and hosts can't change in place.
 2. Running peers keep running after an upgrade. `helm test` lists peers on an outdated template. Replace a peer only when the change has to take effect.

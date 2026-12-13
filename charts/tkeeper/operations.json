@@ -1,6 +1,7 @@
 {
   "placeholders": {
-    "chart": "Chart reference passed to helm, such as a path or an OCI reference",
+    "chart": "The published chart, oci://quay.io/tkeeper/charts/tkeeper, or a path to a copy of it",
+    "chartVersion": "Chart version to install or upgrade to, for example 1.0.0-rc.1",
     "values": "The complete values file of this installation",
     "release": "Helm release name",
     "namespace": "Release namespace",
@@ -94,10 +95,10 @@
       ],
       "steps": [
         {
-          "run": "helm lint {chart} -f {values} --strict"
+          "run": "helm install {release} {chart} --version {chartVersion} -n {namespace} --create-namespace -f {values} --dry-run=server"
         },
         {
-          "run": "helm install {release} {chart} -n {namespace} --create-namespace -f {values}"
+          "run": "helm install {release} {chart} --version {chartVersion} -n {namespace} --create-namespace -f {values}"
         },
         {
           "run": "kubectl rollout status -n {namespace} deploy/{cluster}-hub --timeout=10m"
@@ -133,7 +134,7 @@
           "note": "Verify every fingerprint with the other organization over an independent channel"
         },
         {
-          "run": "helm upgrade {release} {chart} -n {namespace} -f {values}"
+          "run": "helm upgrade {release} {chart} --version {chartVersion} -n {namespace} -f {values}"
         },
         {
           "run": "kubectl delete pod {cluster}-{peer}-0 -n {peerNamespace}",
@@ -163,7 +164,7 @@
           ]
         },
         {
-          "run": "helm upgrade {release} {chart} -n {namespace} -f {values}"
+          "run": "helm upgrade {release} {chart} --version {chartVersion} -n {namespace} -f {values}"
         }
       ],
       "verified": [
@@ -202,10 +203,10 @@
       ],
       "steps": [
         {
-          "run": "helm upgrade {release} {chart} -n {namespace} -f {values} --dry-run=server"
+          "run": "helm upgrade {release} {chart} --version {chartVersion} -n {namespace} -f {values} --dry-run=server"
         },
         {
-          "run": "helm upgrade {release} {chart} -n {namespace} -f {values}"
+          "run": "helm upgrade {release} {chart} --version {chartVersion} -n {namespace} -f {values}"
         },
         {
           "run": "helm test {release} -n {namespace} --logs"
@@ -261,7 +262,7 @@
           "note": "The target and its helpers"
         },
         {
-          "run": "helm upgrade {release} {chart} -n {namespace} -f {values}"
+          "run": "helm upgrade {release} {chart} --version {chartVersion} -n {namespace} -f {values}"
         },
         {
           "run": "kubectl delete pod {cluster}-{peer}-0 -n {peerNamespace}",
@@ -277,7 +278,7 @@
           "note": "Empty the list"
         },
         {
-          "run": "helm upgrade {release} {chart} -n {namespace} -f {values}"
+          "run": "helm upgrade {release} {chart} --version {chartVersion} -n {namespace} -f {values}"
         },
         {
           "run": "kubectl delete pod {cluster}-{peer}-0 -n {peerNamespace}",
