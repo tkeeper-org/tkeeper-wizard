@@ -1,4 +1,4 @@
-# Trial install: three peers, Hub, bundled Keycloak and PostgreSQL in one namespace, pinned images,
+# Trial install: three peers, Hub, bundled Keycloak and PostgreSQL in one namespace,
 # no public host. Reach Hub and Keycloak through kubectl port-forward (see NOTES after install).
 setup: cluster
 evaluation: true

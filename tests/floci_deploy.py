@@ -300,6 +300,15 @@ def create_retained_class(kubectl):
     subprocess.run([*kubectl, "create", "-f", "-"], text=True, input=json.dumps(storage), check=True)
 
 
+def report_cluster(cluster):
+    """Pod states, node pressure and taints, and recent warnings, printed when a deployment step fails."""
+    pressure = ('custom-columns=NODE:.metadata.name,'
+                'CONDITIONS:.status.conditions[?(@.status=="True")].type,TAINTS:.spec.taints[*].key')
+    for args in (("get", "pods,jobs,pvc", "-A"), ("get", "nodes", "-o", pressure),
+                 ("get", "events", "-A", "--field-selector", "type=Warning", "--sort-by=.lastTimestamp")):
+        subprocess.run((*cluster, *args), check=False, timeout=30)
+
+
 def deploy(docker, node, kubeconfig, args, platform):
     if args.load_image:
         load_images(docker, node, args.load_image)
@@ -316,7 +325,7 @@ def deploy(docker, node, kubeconfig, args, platform):
             try:
                 flow()
             except (RuntimeError, subprocess.SubprocessError, TimeoutError):
-                subprocess.run((*kubectl[:-2], "get", "pods,jobs,pvc", "-A"), check=False, timeout=20)
+                report_cluster(kubectl[:-2])
                 for namespace, peer in peers:
                     for container in ("identity", "keeper"):
                         subprocess.run((*scoped(kubectl, namespace), "logs", peer + "-0", "-c", container,
@@ -379,7 +388,7 @@ def deploy(docker, node, kubeconfig, args, platform):
         command(*helm, "test", CLUSTER, "--logs", "--timeout", "180s", capture=False)
         maintenance(helm, kubectl, values, peers)
     except (RuntimeError, subprocess.SubprocessError, TimeoutError):
-        subprocess.run((*kubectl, "get", "pods,jobs,pvc"), check=False, timeout=20)
+        report_cluster(kubectl[:-2])
         for peer, namespace in peers.items():
             subprocess.run((*scoped(kubectl, namespace), "logs", peer + "-0", "-c", "keeper", "--tail=25"), check=False, timeout=15)
         raise

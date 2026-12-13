@@ -46,6 +46,15 @@ jobs:
           echo "5d4c7623283e6dfb1971957f4b755468ab64917066a8567dd50464af298f4031  helm-v4.1.1-linux-amd64.tar.gz" | sha256sum -c
           tar -xzf helm-v4.1.1-linux-amd64.tar.gz linux-amd64/helm
           echo "$RUNNER_TEMP/linux-amd64" >> "$GITHUB_PATH"
+      - name: Move Docker to the larger disk
+        if: matrix.check != 'chart'
+        run: |
+          sudo systemctl stop docker.socket docker.service
+          sudo mkdir -p /mnt/docker
+          config=$( (sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}') | jq '."data-root" = "/mnt/docker"')
+          echo "$config" | sudo tee /etc/docker/daemon.json > /dev/null
+          sudo systemctl start docker.service
+          df -h / /mnt/docker
       - name: Validate chart and identities
         if: matrix.check == 'chart'
         run: |
