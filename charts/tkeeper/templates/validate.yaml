@@ -202,6 +202,80 @@
 {{- fail "edge.ingress.tlsSecretName must name the kubernetes.io/tls Secret for hub.host" -}}
 {{- end -}}
 
+{{- /* --- public certificate */ -}}
+{{- $tls := .Values.edge.tls -}}
+{{- $acme := $tls.letsencrypt -}}
+{{- $dns := $acme.dns -}}
+{{- $publicHosts := include "tkeeper.publicHosts" . | fromJsonArray -}}
+{{- if not (has $tls.mode (list "letsencrypt" "own")) -}}
+{{- fail "edge.tls.mode must be letsencrypt or own" -}}
+{{- end -}}
+{{- if and $publicHosts (eq $tls.mode "letsencrypt") -}}
+{{- if eq .Values.edge.type "none" -}}
+{{- fail "edge.tls.mode letsencrypt needs edge.type gateway or ingress. With your own routes, set edge.tls.mode own" -}}
+{{- end -}}
+{{- if and (eq .Values.edge.type "gateway") (empty .Values.edge.gateway.tlsSecretName) -}}
+{{- fail "edge.gateway.tlsSecretName must name the Secret the Gateway's HTTPS listener serves: cert-manager writes the certificate there" -}}
+{{- end -}}
+{{- if not (or (has $acme.server (list "production" "staging")) (regexMatch "^https://[^\\s]+$" $acme.server)) -}}
+{{- fail "edge.tls.letsencrypt.server must be production, staging or the https URL of an ACME directory" -}}
+{{- end -}}
+{{- if and $acme.email (not (regexMatch "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$" $acme.email)) -}}
+{{- fail "edge.tls.letsencrypt.email must be an email address" -}}
+{{- end -}}
+{{- if and $acme.caBundle (not (contains "-----BEGIN CERTIFICATE-----" $acme.caBundle)) -}}
+{{- fail "edge.tls.letsencrypt.caBundle must contain PEM certificates" -}}
+{{- end -}}
+{{- if has $acme.server (list "production" "staging") -}}
+{{- range $publicHosts -}}
+{{- if has (last (splitList "." .)) (list "local" "internal" "lan" "home" "corp" "intranet" "private" "localdomain" "localhost" "test") -}}
+{{- fail (printf "Let's Encrypt only certifies names under a public domain, and %s is not. Use a name under your company's domain, such as hub.acme.com, or set edge.tls.mode own with a certificate from your own authority" .) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if not (has $acme.challenge (list "http" "dns")) -}}
+{{- fail "edge.tls.letsencrypt.challenge must be http or dns" -}}
+{{- end -}}
+{{- if eq $acme.challenge "dns" -}}
+{{- if not (has $dns.provider (list "cloudflare" "route53" "azuredns" "clouddns" "rfc2136")) -}}
+{{- fail "edge.tls.letsencrypt.dns.provider must be cloudflare, route53, azuredns, clouddns or rfc2136. For another DNS provider, set edge.tls.mode own" -}}
+{{- end -}}
+{{- if and (has $dns.provider (list "cloudflare" "rfc2136")) (empty $dns.existingSecret) -}}
+{{- fail (printf "edge.tls.letsencrypt.dns.existingSecret must name the Secret with the %s credential" $dns.provider) -}}
+{{- end -}}
+{{- if and (eq $dns.provider "route53") (empty $dns.route53.region) -}}
+{{- fail "edge.tls.letsencrypt.dns.route53.region is required" -}}
+{{- end -}}
+{{- if eq $dns.provider "azuredns" -}}
+{{- range $field := list "subscriptionID" "resourceGroupName" "hostedZoneName" -}}
+{{- if empty (get $dns.azuredns $field) -}}
+{{- fail (printf "edge.tls.letsencrypt.dns.azuredns.%s is required" $field) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $dns.existingSecret (not (and $dns.azuredns.tenantID $dns.azuredns.clientID)) -}}
+{{- fail "edge.tls.letsencrypt.dns.azuredns needs tenantID and clientID of the service principal whose secret is in existingSecret" -}}
+{{- end -}}
+{{- end -}}
+{{- if and (eq $dns.provider "clouddns") (empty $dns.clouddns.project) -}}
+{{- fail "edge.tls.letsencrypt.dns.clouddns.project is required" -}}
+{{- end -}}
+{{- if eq $dns.provider "rfc2136" -}}
+{{- if not (regexMatch "^[^\\s:]+(:[0-9]{1,5})?$|^\\[[0-9a-fA-F:]+\\](:[0-9]{1,5})?$" $dns.rfc2136.nameserver) -}}
+{{- fail "edge.tls.letsencrypt.dns.rfc2136.nameserver must be the DNS server as host:port" -}}
+{{- end -}}
+{{- if empty $dns.rfc2136.tsigKeyName -}}
+{{- fail "edge.tls.letsencrypt.dns.rfc2136.tsigKeyName is required" -}}
+{{- end -}}
+{{- if not (has $dns.rfc2136.tsigAlgorithm (list "HMACSHA256" "HMACSHA384" "HMACSHA512" "HMACSHA1")) -}}
+{{- fail "edge.tls.letsencrypt.dns.rfc2136.tsigAlgorithm must be HMACSHA256, HMACSHA384, HMACSHA512 or HMACSHA1" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if and (lookup "v1" "Namespace" "" "kube-system") (not (.Capabilities.APIVersions.Has "cert-manager.io/v1/Certificate")) -}}
+{{- fail "edge.tls.mode letsencrypt needs cert-manager in the cluster, but its Certificate resource is not installed. Install cert-manager first, or set edge.tls.mode own" -}}
+{{- end -}}
+{{- end -}}
+
 {{- /* --- hardening that only an evaluation install may skip */ -}}
 {{- if not $evaluation -}}
 {{- if not .Values.scheduling.dedicatedPool.enabled -}}

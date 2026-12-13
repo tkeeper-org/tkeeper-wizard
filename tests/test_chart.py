@@ -1,3 +1,4 @@
+import base64
 import json
 import subprocess
 import unittest
@@ -239,3 +240,103 @@ class ChartTest(unittest.TestCase):
             config = resources["ConfigMap", f"demo-{peer}-config"]["data"]["application.conf"]
             issuers = json.loads(config.split("jwt.issuers = ")[1].splitlines()[0])
             self.assertEqual(issuers[0]["jwks-max-age"], "7d")
+
+    def test_letsencrypt_certificate_covers_every_public_host(self):
+        resources = manifests("federation-a")
+        certificate = resources["Certificate", "acme-public"]
+        self.assertEqual(certificate["metadata"]["namespace"], "gateway-system")
+        self.assertEqual(certificate["spec"]["secretName"], "public-tls")
+        self.assertEqual(set(certificate["spec"]["dnsNames"]),
+                         {"hub.a.acme.example", "oci.a.acme.example", "sso.a.acme.example"})
+        self.assertEqual(certificate["spec"]["issuerRef"], {"name": "acme-letsencrypt", "kind": "Issuer",
+                                                            "group": "cert-manager.io"})
+        issuer = resources["Issuer", "acme-letsencrypt"]
+        self.assertEqual(issuer["metadata"]["namespace"], "gateway-system")
+        acme = issuer["spec"]["acme"]
+        self.assertEqual(acme["server"], "https://acme-v02.api.letsencrypt.org/directory")
+        self.assertNotIn("email", acme)
+        solver, = acme["solvers"]
+        self.assertEqual(solver["http01"]["gatewayHTTPRoute"]["parentRefs"],
+                         [{"kind": "Gateway", "name": "public", "namespace": "gateway-system"}])
+
+    def test_no_certificate_without_public_hosts_or_with_own(self):
+        for example, values in (("evaluation", {}), ("solo", {"edge": {"tls": {"mode": "own"}}})):
+            with self.subTest(example=example):
+                kinds = {kind for kind, _ in manifests(example, **values)}
+                self.assertFalse(kinds & {"Certificate", "Issuer"})
+
+    def test_letsencrypt_server_email_and_private_authority(self):
+        authority = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+        for server, url in (("staging", "https://acme-staging-v02.api.letsencrypt.org/directory"),
+                            ("https://acme.corp.example/directory", "https://acme.corp.example/directory")):
+            with self.subTest(server=server):
+                tls = {"letsencrypt": {"server": server, "email": "pki@acme.example", "caBundle": authority}}
+                acme = manifests("solo", edge={"tls": tls})["Issuer", "acme-letsencrypt"]["spec"]["acme"]
+                self.assertEqual((acme["server"], acme["email"]), (url, "pki@acme.example"))
+                self.assertEqual(base64.b64decode(acme["caBundle"]).decode(), authority)
+
+    def test_letsencrypt_through_ingress(self):
+        edge = {"type": "ingress", "ingress": {"className": "nginx", "tlsSecretName": "edge"}}
+        resources = manifests("solo", edge=edge)
+        certificate = resources["Certificate", "acme-public"]
+        self.assertEqual((certificate["metadata"]["namespace"], certificate["spec"]["secretName"]), ("smoke", "edge"))
+        solver, = resources["Issuer", "acme-letsencrypt"]["spec"]["acme"]["solvers"]
+        self.assertEqual(solver, {"http01": {"ingress": {"ingressClassName": "nginx"}}})
+
+    def test_dns_challenge_per_provider(self):
+        azure = {"subscriptionID": "s", "resourceGroupName": "dns", "hostedZoneName": "acme.com"}
+        cases = (
+            ({"provider": "cloudflare", "existingSecret": "acme-dns"},
+             {"cloudflare": {"apiTokenSecretRef": {"name": "acme-dns", "key": "api-token"}}}),
+            ({"provider": "route53", "existingSecret": "acme-dns", "route53": {"region": "us-east-1", "hostedZoneID": "Z1"}},
+             {"route53": {"region": "us-east-1", "hostedZoneID": "Z1",
+                          "accessKeyIDSecretRef": {"name": "acme-dns", "key": "access-key-id"},
+                          "secretAccessKeySecretRef": {"name": "acme-dns", "key": "secret-access-key"}}}),
+            ({"provider": "route53", "route53": {"region": "us-east-1", "role": "arn:aws:iam::1:role/dns"}},
+             {"route53": {"region": "us-east-1", "role": "arn:aws:iam::1:role/dns"}}),
+            ({"provider": "azuredns", "existingSecret": "acme-dns", "azuredns": {**azure, "tenantID": "t", "clientID": "c"}},
+             {"azureDNS": {"environment": "AzurePublicCloud", **azure, "tenantID": "t", "clientID": "c",
+                           "clientSecretSecretRef": {"name": "acme-dns", "key": "client-secret"}}}),
+            ({"provider": "azuredns", "azuredns": {**azure, "managedIdentityClientID": "m"}},
+             {"azureDNS": {"environment": "AzurePublicCloud", **azure, "managedIdentity": {"clientID": "m"}}}),
+            ({"provider": "clouddns", "existingSecret": "acme-dns", "clouddns": {"project": "p"}},
+             {"cloudDNS": {"project": "p", "serviceAccountSecretRef": {"name": "acme-dns", "key": "key.json"}}}),
+            ({"provider": "clouddns", "clouddns": {"project": "p"}}, {"cloudDNS": {"project": "p"}}),
+            ({"provider": "rfc2136", "existingSecret": "acme-dns",
+              "rfc2136": {"nameserver": "ns1.acme.com:53", "tsigKeyName": "acme"}},
+             {"rfc2136": {"nameserver": "ns1.acme.com:53", "tsigKeyName": "acme", "tsigAlgorithm": "HMACSHA256",
+                          "tsigSecretSecretRef": {"name": "acme-dns", "key": "tsig-secret"}}}),
+        )
+        for dns, expected in cases:
+            with self.subTest(provider=dns["provider"], secret=bool(dns.get("existingSecret"))):
+                tls = {"letsencrypt": {"challenge": "dns", "dns": dns}}
+                solver, = manifests("solo", edge={"tls": tls})["Issuer", "acme-letsencrypt"]["spec"]["acme"]["solvers"]
+                self.assertEqual(solver, {"dns01": expected})
+
+    def test_invalid_certificate_values(self):
+        dns = "edge.tls.letsencrypt.challenge=dns,edge.tls.letsencrypt.dns."
+        cases = (
+            ("edge.tls.mode=bought", "value must be one of 'letsencrypt', 'own'"),
+            ("edge.tls.letsencrypt.challenge=tls", "value must be one of 'http', 'dns'"),
+            ("edge.tls.letsencrypt.profile=short", "additional properties 'profile' not allowed"),
+            ("edge.type=none", "needs edge.type gateway or ingress"),
+            ("hub.host=hub.acme.local", "only certifies names under a public domain, and hub.acme.local is not"),
+            ("edge.tls.letsencrypt.server=http://acme.example/dir", "must be production, staging or the https URL"),
+            ("edge.tls.letsencrypt.email=pki", "must be an email address"),
+            ("edge.tls.letsencrypt.caBundle=abc", "caBundle must contain PEM certificates"),
+            ("edge.gateway.tlsSecretName=", "edge.gateway.tlsSecretName must name the Secret"),
+            ("edge.tls.letsencrypt.challenge=dns", "dns.provider must be cloudflare, route53, azuredns, clouddns or rfc2136"),
+            (dns + "provider=cloudflare", "existingSecret must name the Secret with the cloudflare credential"),
+            (dns + "provider=route53", "route53.region is required"),
+            (dns + "provider=azuredns,edge.tls.letsencrypt.dns.azuredns.subscriptionID=s", "azuredns.resourceGroupName is required"),
+            (dns + "provider=clouddns", "clouddns.project is required"),
+            (dns + "provider=rfc2136,edge.tls.letsencrypt.dns.existingSecret=k,edge.tls.letsencrypt.dns.rfc2136.nameserver=a b",
+             "nameserver must be the DNS server as host:port"),
+        )
+        for value, message in cases:
+            with self.subTest(value=value):
+                result = render("solo", "--set", value)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+        result = render("solo", "--set", "hub.host=hub.acme.local,edge.tls.letsencrypt.server=https://acme.corp.example/dir")
+        self.assertEqual(result.returncode, 0, result.stderr)

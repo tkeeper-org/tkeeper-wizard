@@ -27,10 +27,28 @@ def schema_has(path):
 
 
 def prerequisite_parts():
+    """Every part of a prerequisite the landing may show: the entry, and the parts for a platform, an exposure,
+    a DNS provider and a provider through the cluster's cloud identity."""
     for entry in CONTRACT["prerequisites"]:
         yield entry["id"], entry
         for platform, part in entry.get("platforms", {}).items():
             yield f"{entry['id']} on {platform}", part
+        for exposure, part in entry.get("exposures", {}).items():
+            yield f"{entry['id']} for {exposure}", part
+            for provider, choice in part.get("dnsProviders", {}).items():
+                yield f"{entry['id']} with {provider}", choice
+                for platform, identity in choice.get("workloadIdentity", {}).items():
+                    yield f"{entry['id']} with {provider} on {platform}", identity
+
+
+def dns_providers():
+    for entry in CONTRACT["prerequisites"]:
+        for part in entry.get("exposures", {}).values():
+            yield from part.get("dnsProviders", {}).items()
+
+
+def placeholders_in(values):
+    return set(PLACEHOLDER.findall(json.dumps(values)))
 
 
 def steps(kind):
@@ -65,6 +83,91 @@ class OperationsContractTest(unittest.TestCase):
             for operation, step in steps(kind):
                 with self.subTest(operation=operation["id"], command=step[kind]):
                     self.assertLessEqual(set(PLACEHOLDER.findall(step[kind])), known)
+        for name, part in prerequisite_parts():
+            with self.subTest(part=name):
+                self.assertLessEqual(placeholders_in(part.get("values", {})), known)
+
+    def test_answers_steps_depend_on_are_declared(self):
+        answers = {"certificate": set(CONTRACT["certificates"]), "exposure": set(CONTRACT["exposures"])}
+        conditional = [*CONTRACT["operations"], *CONTRACT["prerequisites"]]
+        conditional += [step for operation in CONTRACT["operations"] for step in operation["steps"]]
+        conditional += [step for _, part in prerequisite_parts() for step in part.get("steps", [])]
+        for item in conditional:
+            for answer, value in item.get("when", {}).items():
+                with self.subTest(item=item.get("id", item.get("run")), answer=answer):
+                    self.assertIn(value, answers[answer])
+        for certificate in CONTRACT["certificates"].values():
+            for path in certificate["values"]:
+                self.assertTrue(schema_has(path), path)
+
+    def test_dns_providers_render_the_issuer_the_chart_supports(self):
+        providers = set(SCHEMA["properties"]["edge"]["properties"]["tls"]["properties"]["letsencrypt"]["properties"]
+                        ["dns"]["properties"]["provider"]["enum"]) - {""}
+        offered = dict(dns_providers())
+        self.assertEqual(set(offered), providers)
+        solvers = {"cloudflare": "cloudflare", "route53": "route53", "azuredns": "azureDNS", "clouddns": "cloudDNS",
+                   "rfc2136": "rfc2136"}
+        cert_manager = next(e for e in CONTRACT["prerequisites"] if e["id"] == "cert-manager")
+        for provider, choice in offered.items():
+            for platform, part in [(None, choice), *choice.get("workloadIdentity", {}).items()]:
+                with self.subTest(provider=provider, platform=platform):
+                    values = {**CONTRACT["certificates"]["letsencrypt"]["values"],
+                              **cert_manager["exposures"]["internal"]["values"], **part["values"]}
+                    filled = {key: PLACEHOLDER.sub("ns1.acme.com:53" if "nameserver" in key else "x", value)
+                              if isinstance(value, str) else value for key, value in values.items()}
+                    tree = {}
+                    for path, value in filled.items():
+                        *parents, leaf = path.split(".")
+                        node = tree
+                        for parent in parents:
+                            node = node.setdefault(parent, {})
+                        node[leaf] = value
+                    resources = manifests("solo", **tree)
+                    solver, = resources["Issuer", "acme-letsencrypt"]["spec"]["acme"]["solvers"]
+                    self.assertEqual(list(solver["dns01"]), [solvers[provider]])
+                    secret = solver["dns01"][solvers[provider]]
+                    uses_secret = "acme-dns" in json.dumps(secret)
+                    self.assertEqual(uses_secret, platform is None, secret)
+                    if uses_secret:
+                        creates = " ".join(step["run"] for step in part["steps"] if "run" in step)
+                        self.assertIn("kubectl create secret generic acme-dns -n gateway-system", creates)
+
+    def test_gateway_serves_the_certificate_cert_manager_writes(self):
+        gateway = next(e for e in CONTRACT["prerequisites"] if e["id"] == "gateway")
+        manifest = next(step["apply"] for step in gateway["steps"] if "apply" in step)
+        documents = {(doc["kind"], doc["metadata"]["name"]): doc
+                     for doc in yaml.safe_load_all(manifest.replace("{loadBalancerAnnotations}", "{}"))}
+        listeners = {listener["name"]: listener for listener in documents["Gateway", "public"]["spec"]["listeners"]}
+        self.assertEqual((listeners["http"]["port"], listeners["http"]["allowedRoutes"]["namespaces"]["from"]),
+                         (80, "Same"))
+        https = listeners["https"]
+        self.assertEqual(https["tls"]["certificateRefs"], [{"kind": "Secret", "name": "public-tls"}])
+        redirect = documents["HTTPRoute", "https-redirect"]["spec"]
+        self.assertEqual(redirect["parentRefs"], [{"name": "public", "sectionName": "http"}])
+        own = [step for step in gateway["steps"] if "public-tls" in step.get("run", "")]
+        self.assertEqual([step.get("when") for step in own], [{"certificate": "own"}])
+
+        tree = {}
+        for path, value in gateway["values"].items():
+            *parents, leaf = path.split(".")
+            node = tree
+            for parent in parents:
+                node = node.setdefault(parent, {})
+            node[leaf] = value
+        resources = manifests("solo", **tree)
+        certificate = resources["Certificate", "acme-public"]
+        self.assertEqual((certificate["metadata"]["namespace"], certificate["spec"]["secretName"]),
+                         (documents["Gateway", "public"]["metadata"]["namespace"], "public-tls"))
+        wait = next(step["run"] for _, step in steps("run") if "certificate/" in step["run"])
+        self.assertIn("-n gateway-system certificate/{cluster}-public ", wait)
+        replace = next(o for o in CONTRACT["operations"] if o["id"] == "replace-certificate")
+        self.assertIn("kubectl create secret tls public-tls -n gateway-system ", replace["steps"][0]["run"])
+
+    def test_cert_manager_version_is_pinned_once(self):
+        versions = {re.search(r"--version (\S+)", step["run"]).group(1)
+                    for _, step in steps("run") if "jetstack/charts/cert-manager" in step["run"]}
+        self.assertEqual(len(versions), 1, versions)
+        self.assertRegex(versions.pop(), r"^v[0-9]+\.[0-9]+\.[0-9]+$")
 
     def test_chart_commands_pin_the_chart_version(self):
         for operation, step in steps("run"):

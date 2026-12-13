@@ -49,6 +49,17 @@ In realm {{ .Values.keycloak.realm }}, grant tkeeper.system.init to the initiali
 tkeeper.system.unseal to custodians under client tkeeper.
 {{- end }}
 
+{{- $publicHosts := include "tkeeper.publicHosts" . | fromJsonArray }}
+{{- if and $publicHosts (eq .Values.edge.tls.mode "letsencrypt") (ne .Values.edge.type "none") }}
+{{- $certificateNamespace := include "tkeeper.certificateNamespace" . }}
+
+cert-manager gets the certificate for {{ join ", " $publicHosts }} from Let's Encrypt
+and renews it. Wait until it is ready; if it takes long, the challenges say which check fails.
+
+  kubectl wait --timeout=15m -n {{ $certificateNamespace }} certificate/{{ .Values.cluster.name }}-public --for=condition=Ready
+  kubectl describe challenges -n {{ $certificateNamespace }}
+{{- end }}
+
 Open System at {{ include "tkeeper.hubOrigin" . }}. Initialize each new peer once.
 Distribute its {{ .Values.seal.shamir.total }} encrypted shares to separate custodians. A restarted peer
 needs {{ .Values.seal.shamir.threshold }} original shares to become ready. Never reinitialize a missing database.

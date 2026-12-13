@@ -298,11 +298,72 @@ edge:
     # Gateways with an HTTPS listener for hub.host (and keycloak.host, hub.oci.host).
     parentRefs: []
     #  - { name: public, namespace: gateway-system, sectionName: https }
+    # kubernetes.io/tls Secret the Gateway's HTTPS listener serves, in the namespace of the first
+    # parentRef. With tls.mode letsencrypt cert-manager writes it.
+    tlsSecretName: public-tls
   ingress:
     className: ""
     annotations: {}
-    # kubernetes.io/tls Secret with the public certificate for every host.
+    # kubernetes.io/tls Secret with the public certificate for every host. With tls.mode
+    # letsencrypt cert-manager writes it in the release namespace.
     tlsSecretName: ""
+  # Certificate for every public host: hub.host, keycloak.host and hub.oci.host.
+  tls:
+    # letsencrypt  cert-manager gets the certificate from Let's Encrypt and renews it a month before
+    #              it expires. Install cert-manager in the cluster first.
+    # own          you put your certificate and key into the TLS Secret and renew it yourself.
+    mode: letsencrypt
+    letsencrypt:
+      # Let's Encrypt may write here about the account. Optional.
+      email: ""
+      # production, staging (test certificates browsers do not trust, for trying the setup) or the
+      # https URL of another ACME server's directory.
+      server: production
+      # PEM certificate authority of a private ACME server named in server.
+      caBundle: ""
+      # How Let's Encrypt checks that the names are yours:
+      #   http  it opens http://<host>/.well-known/acme-challenge/ through the Gateway's port 80
+      #         listener, or the Ingress. Hub must open from the internet.
+      #   dns   cert-manager adds a TXT record to your public DNS zone. Hub can stay inside the
+      #         company network, but its names must be under a public domain such as acme.com.
+      challenge: http
+      dns:
+        # cloudflare, route53, azuredns, clouddns or rfc2136
+        provider: ""
+        # Secret with the DNS credential, next to the certificate: in the Gateway's namespace, or the
+        # release namespace for Ingress. Keys by provider:
+        #   cloudflare  api-token
+        #   route53     access-key-id, secret-access-key
+        #   azuredns    client-secret
+        #   clouddns    key.json
+        #   rfc2136     tsig-secret
+        # Leave empty for route53, azuredns and clouddns when cert-manager uses the cluster's cloud
+        # identity.
+        existingSecret: ""
+        route53:
+          region: ""
+          # Hosted zone of the names. Found from the names when empty.
+          hostedZoneID: ""
+          # IAM role to assume. Optional.
+          role: ""
+        azuredns:
+          subscriptionID: ""
+          resourceGroupName: ""
+          # The DNS zone, for example acme.com.
+          hostedZoneName: ""
+          # Service principal with existingSecret.
+          tenantID: ""
+          clientID: ""
+          # Client ID of the managed identity cert-manager uses without existingSecret. Optional.
+          managedIdentityClientID: ""
+        clouddns:
+          project: ""
+        rfc2136:
+          # Address of the primary DNS server, as host:port.
+          nameserver: ""
+          tsigKeyName: ""
+          # HMACSHA256, HMACSHA384, HMACSHA512 or HMACSHA1
+          tsigAlgorithm: HMACSHA256
 
 networkPolicy:
   enabled: true

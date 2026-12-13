@@ -224,6 +224,24 @@ http://localhost:8180
 {{- end -}}
 {{- end -}}
 
+{{/* Hosts the edge routes, as a JSON list. */}}
+{{- define "tkeeper.publicHosts" -}}
+{{- $hosts := list -}}
+{{- with .Values.hub.host }}{{ $hosts = append $hosts . }}{{ end -}}
+{{- with .Values.hub.oci.host }}{{ $hosts = append $hosts . }}{{ end -}}
+{{- if and .Values.keycloak.enabled .Values.keycloak.host }}{{ $hosts = append $hosts .Values.keycloak.host }}{{ end -}}
+{{- $hosts | toJson -}}
+{{- end -}}
+
+{{/* Namespace of the public certificate: the first Gateway's, or the release namespace for Ingress. */}}
+{{- define "tkeeper.certificateNamespace" -}}
+{{- if eq .Values.edge.type "gateway" -}}
+{{- (first .Values.edge.gateway.parentRefs).namespace | default .Release.Namespace -}}
+{{- else -}}
+{{- .Release.Namespace -}}
+{{- end -}}
+{{- end -}}
+
 {{/* DNS names of a supporting component's internal certificate. Argument: dict "root" "name". */}}
 {{- define "tkeeper.serviceSans" -}}
 {{- $ns := .root.Release.Namespace -}}

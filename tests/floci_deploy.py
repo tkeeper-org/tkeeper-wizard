@@ -9,7 +9,9 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-from edge import chart_values, check_edge, install_gateway, platform_steps, run_steps
+import acme
+from edge import (applies, chart_values, check_edge, edge_address, install_cert_manager, install_gateway, operation,
+                  own_certificate_steps, platform_steps, run_steps)
 from federation import deploy_federation
 from maintenance import unlock, wait_for
 
@@ -145,7 +147,9 @@ def worker_ready(docker, node):
 
 
 SELF_MANAGED = "self-managed"
-EDGE_HOSTS = {"hub": "hub.wizard.test", "sso": "sso.wizard.test"}
+EDGE_ZONE = "wizard.test"
+EDGE_HOSTS = {"hub": "hub." + EDGE_ZONE, "sso": "sso." + EDGE_ZONE}
+CERTIFICATE = ("gateway-system", "demo-public", "public-tls")
 POOL_LABEL = "tkeeper.org/pool=keeper"
 POOL_TAINT = "tkeeper.org/dedicated=true:NoSchedule"
 
@@ -364,12 +368,23 @@ def deploy(docker, node, kubeconfig, args, platform):
     else:
         create_retained_class(kubectl)
         values += ["--set", "storage.className=test-retain"]
-    edge_certificate = None
+    tools = command("helm", "show", "values", str(CHART), "--jsonpath",
+                    "{.toolsImage.repository}:{.toolsImage.tag}@{.toolsImage.digest}")
+    certificate = "own" if args.own_certificate else "letsencrypt"
+    exposure = "internet" if platform == SELF_MANAGED else "internal"
+    answers = {"certificate": certificate, "exposure": exposure}
+    own = server = None
     if args.hardened:
-        exposure = "internet" if platform == SELF_MANAGED else "internal"
-        edge_certificate = install_gateway(docker, node, helm[:-2], kubectl[:-2], list(EDGE_HOSTS.values()),
-                                           exposure, platform)
-        print("Envoy Gateway installed from the landing's steps", flush=True)
+        own = install_gateway(docker, node, helm[:-2], kubectl[:-2], list(EDGE_HOSTS.values()), exposure, platform,
+                              certificate)
+        print(f"Envoy Gateway installed from the landing's steps for certificate {certificate}", flush=True)
+        if certificate == "letsencrypt":
+            server = acme.start(kubectl[:-2], tools, EDGE_ZONE, list(EDGE_HOSTS.values()), edge_address(kubectl[:-2]))
+            values += install_cert_manager(helm[:-2], kubectl[:-2], exposure, "rfc2136", server)
+            values += ["--set", "edge.tls.letsencrypt.server=" + server["server"],
+                       "--set-json", "edge.tls.letsencrypt.caBundle=" + json.dumps(server["caBundle"])]
+        else:
+            values += ["--set", "edge.tls.mode=own"]
     capacity = EXCLUDED_CAPACITY.get(platform)
     if capacity:
         command(*kubectl, "label", "nodes", "--all", capacity, "--overwrite")
@@ -382,10 +397,8 @@ def deploy(docker, node, kubeconfig, args, platform):
         for component in ("keycloak", "hub"):
             command(*kubectl, "rollout", "status", f"deployment/demo-{component}", "--timeout=480s",
                     capture=False, timeout=500)
-        if edge_certificate:
-            tools = command("helm", "show", "values", str(CHART), "--jsonpath",
-                            "{.toolsImage.repository}:{.toolsImage.tag}@{.toolsImage.digest}")
-            check_edge(kubectl[:-2], NAMESPACE, tools, edge_certificate, EDGE_HOSTS["hub"], EDGE_HOSTS["sso"])
+        if args.hardened:
+            check_certificates(docker, node, helm, kubectl, tools, answers, own, server)
         wait_peers(kubectl, peers)
         command(*helm, "test", CLUSTER, "--logs", "--timeout", "180s", capture=False)
         maintenance(helm, kubectl, values, peers)
@@ -394,6 +407,43 @@ def deploy(docker, node, kubeconfig, args, platform):
         for peer, namespace in peers.items():
             subprocess.run((*scoped(kubectl, namespace), "logs", peer + "-0", "-c", "keeper", "--tail=25"), check=False, timeout=15)
         raise
+
+
+def check_certificates(docker, node, helm, kubectl, tools, answers, own, server):
+    """HTTPS through the Gateway with the certificate the customer chose, then with its replacement: renewed by
+    cert-manager, or swapped in by the customer with the replace-certificate steps."""
+    cluster = kubectl[:-2]
+    namespace, name, secret = CERTIFICATE
+    hosts = (EDGE_HOSTS["hub"], EDGE_HOSTS["sso"])
+    if server:
+        waits = [step for step in operation("install")["steps"] if step.get("when") and applies(step, answers)]
+        if not waits:
+            raise RuntimeError("the install steps do not wait for the certificate")
+        run_steps(waits, {"cluster": "demo"}, helm[:-2], cluster, answers=answers)
+        print("cert-manager got the certificate from Pebble", flush=True)
+        authority = acme.root(cluster, tools, server)
+        first = acme.served(cluster, namespace, secret)
+        check_edge(cluster, NAMESPACE, tools, authority, *hosts, leaf=first)
+        renewed = acme.wait_renewal(cluster, namespace, name, secret, first)
+        wait_for("Envoy to serve the renewed certificate", lambda: edge_serves(cluster, tools, authority, hosts, renewed),
+                 timeout=120)
+        print("Envoy serves the renewed certificate without a restart", flush=True)
+        return
+    check_edge(cluster, NAMESPACE, tools, own, *hosts, leaf=acme.served(cluster, namespace, secret))
+    replacement = operation("replace-certificate")
+    new = own_certificate_steps(docker, node, helm[:-2], cluster, list(EDGE_HOSTS.values()), replacement["steps"],
+                                answers=answers)
+    leaf = acme.served(cluster, namespace, secret)
+    wait_for("Envoy to serve the replaced certificate", lambda: edge_serves(cluster, tools, new, hosts, leaf), timeout=120)
+    print("Envoy serves the replaced certificate without a restart", flush=True)
+
+
+def edge_serves(kubectl, tools, authority, hosts, leaf):
+    try:
+        check_edge(kubectl, NAMESPACE, tools, authority, *hosts, leaf=leaf)
+    except subprocess.CalledProcessError:
+        return False
+    return True
 
 
 def cleanup(docker, network, api):
@@ -497,6 +547,8 @@ def main():
                         help="Three parties, one release and one peer each, exchanging certificates")
     parser.add_argument("--hardened", action="store_true",
                         help="Turn evaluation off: tainted keeper pool, one peer per node and zone, public hosts")
+    parser.add_argument("--own-certificate", action="store_true",
+                        help="With --hardened: the customer brings the certificate instead of cert-manager")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--cluster-only", action="store_true", help="Check cluster creation and Helm API access")
     mode.add_argument("--values", type=Path, help="Overlay with pullable Keeper, Hub and Keycloak images")
@@ -506,6 +558,8 @@ def main():
         parser.error(f"Values file does not exist: {args.values}")
     if args.federation and (args.solo or args.hardened):
         parser.error("--federation runs three evaluation parties: combine it with neither --solo nor --hardened")
+    if args.own_certificate and not args.hardened:
+        parser.error("--own-certificate needs --hardened")
     if args.platform == SELF_MANAGED and not args.hardened:
         parser.error("self-managed tests the steps for own servers: add --hardened")
     if args.cluster_only and (args.load_image or args.hardened or args.federation):

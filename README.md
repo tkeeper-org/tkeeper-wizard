@@ -41,4 +41,4 @@ kubectl port-forward -n wizard deploy/demo-keycloak 8180:8080
 
 ## Install with real keys
 
-Follow [Install and maintain TKeeper](docs/kubernetes.md). Every setting is described in [values.yaml](charts/tkeeper/values.yaml).
+Follow [Install and maintain TKeeper](docs/kubernetes.md). Hub's HTTPS certificate comes from Let's Encrypt and renews itself, or you [bring your own](docs/kubernetes.md#https-certificate). Every setting is described in [values.yaml](charts/tkeeper/values.yaml).

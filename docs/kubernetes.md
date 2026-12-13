@@ -6,7 +6,7 @@ Start from the [example for your setup](../README.md#choose-a-setup). Keep the c
 
 - **Quorum.** The setup fixes it: solo signs with its one peer, cluster with any two of three, federation with any three of four. Creating keys and some maintenance need all peers. A solo peer holds the whole key and stops signing while it is down.
 - **Custodians.** By default each restarted peer needs two of three custodians to unseal it (`seal.shamir`). Give every custodian their own OpenPGP encryption key and check they can decrypt a test message before you initialize.
-- **Hosts.** Pick permanent names for Hub (`hub.host`) and, in federation, the registry (`hub.oci.host`). Passkeys and authority references are bound to them.
+- **Hosts.** Pick permanent names for Hub (`hub.host`) and, in federation, the registry (`hub.oci.host`). Passkeys and authority references are bound to them. For an automatic certificate, use names under your company's public domain, such as `hub.acme.com`, even when Hub stays inside the company network.
 
 ## Prepare the cluster
 
@@ -47,7 +47,7 @@ On OKE every claim, PostgreSQL included, needs at least 50Gi.
 
 ### Routing
 
-- **Gateway API** (`edge.type: gateway`): an HTTPS listener for the Hub and Keycloak hosts that allows routes from the release namespace, with `HTTPRoute` and `BackendTLSPolicy` v1.
+- **Gateway API** (`edge.type: gateway`): an HTTPS listener for the Hub and Keycloak hosts that allows routes from the release namespace, with `HTTPRoute` and `BackendTLSPolicy` v1. For a Let's Encrypt `http` check, also a listener on port 80 that allows routes from the Gateway's own namespace.
 - **Ingress** (`edge.type: ingress`): TLS, HTTPS to the pods and certificate verification, set through your controller's annotations.
 - **Your own routes** (`edge.type: none`).
 
@@ -63,6 +63,54 @@ To keep Hub inside your company network, give your controller's Service the plat
 | OKE | `service.beta.kubernetes.io/oci-load-balancer-internal: "true"` |
 
 On your own servers, give MetalLB or kube-vip addresses from the company network. Approvers, agents and services then reach Hub only from that network or its VPN.
+
+### HTTPS certificate
+
+People's browsers and passkeys need a certificate they trust for Hub, Keycloak and the registry. Choose who provides it with `edge.tls.mode`:
+
+- **`letsencrypt`** (default): cert-manager gets one certificate for every public host from Let's Encrypt and renews it about a month before it expires. The private key is made in the cluster and never leaves it.
+- **`own`**: you put your certificate, with its intermediate certificates, and its key into the TLS Secret: `edge.gateway.tlsSecretName` in the Gateway's namespace, or `edge.ingress.tlsSecretName`. Every approver's device must trust its authority, and you replace it before it expires.
+
+For `letsencrypt`, install cert-manager with Gateway API support once per cluster:
+
+```sh
+helm install cert-manager oci://quay.io/jetstack/charts/cert-manager --version v1.21.3 -n cert-manager --create-namespace \
+  --set crds.enabled=true --set config.apiVersion=controller.config.cert-manager.io/v1alpha1 \
+  --set config.kind=ControllerConfiguration --set config.gatewayAPI.enabled=true
+```
+
+Let's Encrypt then checks that the names are yours (`edge.tls.letsencrypt.challenge`):
+
+| Hub opens | `challenge` | What it needs |
+| --- | --- | --- |
+| From the internet | `http` | Public DNS records pointing to the Gateway, and port 80 open on it. Port 80 answers the check and redirects everything else to HTTPS. |
+| Only inside the company network | `dns` | Names under your public domain (`hub.acme.com`, not `hub.acme.local`) and a credential that lets cert-manager add TXT records to that domain's public zone. Hub's own records stay in internal DNS. |
+
+For `dns`, set `edge.tls.letsencrypt.dns.provider` and put the credential in a Secret next to the certificate (the Gateway's namespace, or the release namespace with Ingress), named in `existingSecret`:
+
+| `provider` | DNS hosted at | Secret keys | Without a Secret |
+| --- | --- | --- | --- |
+| `cloudflare` | Cloudflare | `api-token`: an API token that may edit DNS of that zone only | |
+| `route53` | Amazon Route 53 | `access-key-id`, `secret-access-key`; also set `route53.region` and `route53.hostedZoneID` | EKS Pod Identity for cert-manager |
+| `azuredns` | Azure DNS | `client-secret` of a service principal; also set `azuredns.tenantID` and `clientID` | AKS workload identity, with `azuredns.managedIdentityClientID` |
+| `clouddns` | Google Cloud DNS | `key.json` of a service account; also set `clouddns.project` | GKE Workload Identity |
+| `rfc2136` | Your own BIND, PowerDNS or Knot | `tsig-secret`; also set `rfc2136.nameserver` and `tsigKeyName` | |
+
+Azure DNS also needs `azuredns.subscriptionID`, `resourceGroupName` and `hostedZoneName`. Without a Secret, cert-manager uses the cluster's cloud identity: start it with `--set config.issuerAmbientCredentials=true`, and keep that identity's DNS permissions to the one zone, because every Issuer in the cluster can use it. With another DNS provider, use your own certificate.
+
+```yaml
+edge:
+  tls:
+    mode: letsencrypt
+    letsencrypt:
+      email: pki@acme.com   # optional
+      challenge: dns
+      dns:
+        provider: cloudflare
+        existingSecret: acme-dns
+```
+
+To try the setup without Let's Encrypt's weekly limits, set `edge.tls.letsencrypt.server: staging` first: browsers don't trust those certificates. `server` also takes the directory URL of another ACME server, with its authority in `caBundle` if it is private. If the company's internal DNS also answers for the public domain, start cert-manager with `--set dns01RecursiveNameserversOnly=true --set dns01RecursiveNameservers=1.1.1.1:53\,8.8.8.8:53` so it checks its TXT records in public DNS.
 
 ## Sign-in
 
@@ -96,8 +144,11 @@ Replace the example hosts, pool labels, storage class, network ranges and issuer
 helm install acme oci://quay.io/tkeeper/charts/tkeeper --version 1.0.0-rc.1 -n tkeeper --create-namespace -f values.yaml --dry-run=server
 helm install acme oci://quay.io/tkeeper/charts/tkeeper --version 1.0.0-rc.1 -n tkeeper --create-namespace -f values.yaml
 kubectl rollout status -n tkeeper deploy/acme-hub --timeout=10m
+kubectl wait --timeout=15m -n gateway-system certificate/acme-public --for=condition=Ready
 helm test acme -n tkeeper --logs
 ```
+
+The certificate wait is for `edge.tls.mode: letsencrypt`.
 
 `helm test` checks each peer's node and zone, its volume and reclaim policy, certificates and seal state. It reads nodes and persistent volumes; if your administrator turns off `preflight.clusterRead`, check placement and reclaim policy by hand.
 
@@ -142,4 +193,5 @@ If a share is damaged but the peer's identity and database are intact, follow th
 | Setup waits for Secrets | `kubectl logs -n tkeeper -l app.kubernetes.io/component=setup`. Restore missing Secrets from backup. |
 | Peer stuck in init | `kubectl logs -n <namespace> <pod> -c identity`, or `-c wait-keycloak`. Check certificates, realm import, DNS and NetworkPolicies. |
 | Wrong pin or missing key | Stop. Check the original volume, snapshot and recorded fingerprint. Never change the pin just to clear the error. |
+| Browser warns about the certificate | `kubectl describe certificate acme-public -n gateway-system`, then `kubectl describe challenges -n gateway-system`: DNS records, port 80 or the DNS credential. |
 | Running but not ready | Open **System** in Hub. A restarted peer is sealed until custodians unseal it: `/readyz` returns 503, `/healthz` 204. |

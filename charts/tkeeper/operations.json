@@ -8,8 +8,8 @@
     "cluster": "cluster.name",
     "peer": "Peer id",
     "peerNamespace": "Namespace of that peer",
-    "tlsCert": "PEM file with the public certificate for every public host: hub.host, keycloak.host and hub.oci.host",
-    "tlsKey": "Private key of that certificate",
+    "tlsCert": "PEM file with your certificate for every public host: hub.host, keycloak.host and hub.oci.host, followed by its intermediate certificates",
+    "tlsKey": "Unencrypted PEM private key of that certificate",
     "node": "Name of a machine that runs one keeper peer",
     "zone": "Failure domain of that machine: rack, room or data center",
     "provisioner": "CSI driver that makes the cluster's persistent volumes, as kubectl get csidriver lists it",
@@ -30,7 +30,25 @@
     "bootToken": "Peer enrollment token shared by both organizations: organization a runs openssl rand -base64 36 and hands the result to b over a channel they already trust",
     "registryPassword": "Password both organizations' keepers use to read authorities from both Hubs: made and handed over like bootToken",
     "address": "IP address or host name a LoadBalancer was given",
-    "loadBalancerAnnotations": "JSON object of annotations for Envoy's Service: exposures.<exposure>.loadBalancerAnnotations.<platform>, or {} when the platform has none"
+    "loadBalancerAnnotations": "JSON object of annotations for Envoy's Service: exposures.<exposure>.loadBalancerAnnotations.<platform>, or {} when the platform has none",
+    "cloudflareToken": "Cloudflare API token that may edit the DNS records of the domain of hub.host",
+    "awsAccount": "12-digit ID of the AWS account that holds the Route 53 zone",
+    "hostedZoneId": "ID of the domain's public Route 53 hosted zone, as aws route53 list-hosted-zones-by-name --dns-name <domain> shows it, without /hostedzone/",
+    "awsAccessKeyId": "AccessKeyId that aws iam create-access-key printed",
+    "awsSecretAccessKey": "SecretAccessKey that aws iam create-access-key printed",
+    "gcpProject": "ID of the Google Cloud project that holds the Cloud DNS zone",
+    "gcpProjectNumber": "Number of that project, as gcloud projects describe <project> --format='value(projectNumber)' shows it",
+    "azureSubscription": "ID of the Azure subscription that holds the DNS zone",
+    "dnsResourceGroup": "Resource group of the Azure DNS zone",
+    "dnsZone": "The public DNS zone of the domain, for example acme.com",
+    "azureTenant": "Tenant ID that az ad sp create-for-rbac printed",
+    "azureClientId": "Client ID that az ad sp create-for-rbac or az identity create printed",
+    "azureClientSecret": "Password that az ad sp create-for-rbac printed",
+    "identityPrincipalId": "Principal ID that az identity create printed",
+    "aksOidcIssuer": "OIDC issuer URL of the AKS cluster, as az aks show printed it",
+    "dnsServer": "Address of the primary DNS server of the domain that accepts dynamic updates, as host:port",
+    "tsigKeyName": "Name of the TSIG key the DNS server accepts updates with",
+    "tsigSecret": "Base64 secret of that TSIG key"
   },
   "lockedAfterInstall": {
     "setup": [
@@ -102,6 +120,13 @@
         },
         {
           "run": "kubectl rollout status -n {namespace} deploy/{cluster}-hub --timeout=10m"
+        },
+        {
+          "run": "kubectl wait --timeout=15m -n gateway-system certificate/{cluster}-public --for=condition=Ready",
+          "when": {
+            "certificate": "letsencrypt"
+          },
+          "note": "Let's Encrypt checks every name first. If this waits too long, kubectl describe challenges -n gateway-system says which check fails"
         },
         {
           "run": "helm test {release} -n {namespace} --logs"
@@ -219,6 +244,28 @@
       ]
     },
     {
+      "id": "replace-certificate",
+      "title": "Replace your own certificate before it expires",
+      "setups": [
+        "solo",
+        "cluster",
+        "federation"
+      ],
+      "when": {
+        "certificate": "own"
+      },
+      "steps": [
+        {
+          "run": "kubectl create secret tls public-tls -n gateway-system --cert={tlsCert} --key={tlsKey} --dry-run=client -o yaml",
+          "pipe": "kubectl apply -f -"
+        }
+      ],
+      "note": "Envoy Gateway serves the new certificate without a restart. With certificate letsencrypt cert-manager renews it",
+      "verified": [
+        "own-certificate"
+      ]
+    },
+    {
       "id": "restart-peer",
       "title": "Restart one peer",
       "setups": [
@@ -309,12 +356,13 @@
   ],
   "verification": {
     "evaluation": "Floci EKS (ai), GKE (digital-assets, one namespace per peer), AKS (agentic-finance) and OKE (pki, solo) with evaluation true",
-    "hardened": "Floci EKS with evaluation false: tainted keeper pool, one peer per node and zone, public Hub and Keycloak hosts, Gateway API routes",
+    "hardened": "Floci EKS with evaluation false: tainted keeper pool, one peer per node and zone, public Hub and Keycloak hosts, Gateway API routes, a certificate from Pebble (Let's Encrypt's test server) through DNS-01 on an RFC 2136 DNS server, then renewed by cert-manager and served by the Gateway",
     "federation": "Floci AKS: organizations a and b in separate namespaces, one release, Keycloak, Hub and two peers each, NetworkPolicy between them. Each initializes only its own peers through its own Hub; a's Hub creates a key and signs 3 of 4, a cannot unseal b's peer, and a's keepers refuse b's Hub keys and signatures",
-    "self-managed": "Plain k3s with three joined machines labelled, zoned and tainted by the keeper-nodes commands, storage from the storage manifest, Envoy Gateway in front of Hub and Keycloak",
+    "self-managed": "Plain k3s with three joined machines labelled, zoned and tainted by the keeper-nodes commands, storage from the storage manifest, Envoy Gateway in front of Hub and Keycloak, a certificate from Pebble (Let's Encrypt's test server) through HTTP-01 on the Gateway's port 80, then renewed by cert-manager and served by the Gateway",
     "pools": "aws 2.43, gcloud 595 and oci 3.98 ran the commands against Floci, which then held the pool: three on-demand machines in three zones with the keeper label and taint. Floci OKE does not keep node labels, so OKE is checked for size and placement",
     "pools-parse": "az 2.94 parsed the command and stopped only at sign-in: Floci gives az no route to Azure Resource Manager",
-    "internal-entry": "Floci EKS with evaluation false and exposure internal: Envoy's Service carries the EKS internal annotation and Hub and Keycloak answer through it. k3s gives every LoadBalancer a node address, so whether the cloud makes a private load balancer is not checked"
+    "internal-entry": "Floci EKS with evaluation false and exposure internal: Envoy's Service carries the EKS internal annotation and Hub and Keycloak answer through it. k3s gives every LoadBalancer a node address, so whether the cloud makes a private load balancer is not checked",
+    "own-certificate": "Floci EKS with evaluation false and the customer's own certificate file in the Gateway's Secret, then replaced with a new one that the Gateway serves without a restart"
   },
   "prerequisites": [
     {
@@ -510,10 +558,13 @@
           "run": "kubectl create namespace gateway-system"
         },
         {
-          "run": "kubectl create secret tls public-tls -n gateway-system --cert={tlsCert} --key={tlsKey}"
+          "run": "kubectl create secret tls public-tls -n gateway-system --cert={tlsCert} --key={tlsKey}",
+          "when": {
+            "certificate": "own"
+          }
         },
         {
-          "apply": "apiVersion: gateway.envoyproxy.io/v1alpha1\nkind: EnvoyProxy\nmetadata:\n  name: public\n  namespace: gateway-system\nspec:\n  provider:\n    type: Kubernetes\n    kubernetes:\n      envoyService:\n        annotations: {loadBalancerAnnotations}\n---\napiVersion: gateway.networking.k8s.io/v1\nkind: GatewayClass\nmetadata:\n  name: envoy\nspec:\n  controllerName: gateway.envoyproxy.io/gatewayclass-controller\n  parametersRef:\n    group: gateway.envoyproxy.io\n    kind: EnvoyProxy\n    name: public\n    namespace: gateway-system\n---\napiVersion: gateway.networking.k8s.io/v1\nkind: Gateway\nmetadata:\n  name: public\n  namespace: gateway-system\nspec:\n  gatewayClassName: envoy\n  listeners:\n    - name: https\n      protocol: HTTPS\n      port: 443\n      tls:\n        mode: Terminate\n        certificateRefs:\n          - { kind: Secret, name: public-tls }\n      allowedRoutes:\n        namespaces:\n          from: All\n"
+          "apply": "apiVersion: gateway.envoyproxy.io/v1alpha1\nkind: EnvoyProxy\nmetadata:\n  name: public\n  namespace: gateway-system\nspec:\n  provider:\n    type: Kubernetes\n    kubernetes:\n      envoyService:\n        annotations: {loadBalancerAnnotations}\n---\napiVersion: gateway.networking.k8s.io/v1\nkind: GatewayClass\nmetadata:\n  name: envoy\nspec:\n  controllerName: gateway.envoyproxy.io/gatewayclass-controller\n  parametersRef:\n    group: gateway.envoyproxy.io\n    kind: EnvoyProxy\n    name: public\n    namespace: gateway-system\n---\napiVersion: gateway.networking.k8s.io/v1\nkind: Gateway\nmetadata:\n  name: public\n  namespace: gateway-system\nspec:\n  gatewayClassName: envoy\n  listeners:\n    - name: http\n      protocol: HTTP\n      port: 80\n      allowedRoutes:\n        namespaces:\n          from: Same\n    - name: https\n      protocol: HTTPS\n      port: 443\n      tls:\n        mode: Terminate\n        certificateRefs:\n          - { kind: Secret, name: public-tls }\n      allowedRoutes:\n        namespaces:\n          from: All\n---\napiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata:\n  name: https-redirect\n  namespace: gateway-system\nspec:\n  parentRefs:\n    - { name: public, sectionName: http }\n  rules:\n    - filters:\n        - type: RequestRedirect\n          requestRedirect: { scheme: https, statusCode: 301 }\n"
         },
         {
           "run": "kubectl wait --timeout=5m -n gateway-system gateway/public --for=condition=Programmed"
@@ -532,6 +583,7 @@
             "sectionName": "https"
           }
         ],
+        "edge.gateway.tlsSecretName": "public-tls",
         "networkPolicy.edge.from": [
           {
             "namespaceSelector": {
@@ -545,9 +597,277 @@
       "verified": [
         "hardened",
         "self-managed",
-        "internal-entry"
+        "internal-entry",
+        "own-certificate"
       ],
       "note": "Envoy's Service needs a LoadBalancer. On own servers without one, install MetalLB or kube-vip first, with addresses from the network Hub is opened from"
+    },
+    {
+      "id": "cert-manager",
+      "title": "Automatic HTTPS certificates from Let's Encrypt",
+      "setups": [
+        "solo",
+        "cluster",
+        "federation"
+      ],
+      "evaluation": false,
+      "when": {
+        "certificate": "letsencrypt"
+      },
+      "steps": [
+        {
+          "run": "helm install cert-manager oci://quay.io/jetstack/charts/cert-manager --version v1.21.3 -n cert-manager --create-namespace --set crds.enabled=true --set config.apiVersion=controller.config.cert-manager.io/v1alpha1 --set config.kind=ControllerConfiguration --set config.gatewayAPI.enabled=true",
+          "note": "Skip when cert-manager 1.21 or later already runs with Gateway API support: kubectl get deployment -A -l app.kubernetes.io/name=cert-manager"
+        },
+        {
+          "run": "kubectl wait --timeout=5m -n cert-manager deployment/cert-manager deployment/cert-manager-webhook deployment/cert-manager-cainjector --for=condition=Available"
+        }
+      ],
+      "fields": {
+        "edge.tls.letsencrypt.email": "Optional: an address Let's Encrypt may write to about the account"
+      },
+      "exposures": {
+        "internet": {
+          "values": {
+            "edge.tls.letsencrypt.challenge": "http"
+          },
+          "note": "Let's Encrypt opens each name on port 80 of the Gateway's address, so add the DNS records before you install",
+          "verified": [
+            "self-managed"
+          ]
+        },
+        "internal": {
+          "values": {
+            "edge.tls.letsencrypt.challenge": "dns"
+          },
+          "steps": [
+            {
+              "run": "helm upgrade cert-manager oci://quay.io/jetstack/charts/cert-manager --version v1.21.3 -n cert-manager --reuse-values --set dns01RecursiveNameserversOnly=true --set dns01RecursiveNameservers=1.1.1.1:53\\,8.8.8.8:53",
+              "optional": true,
+              "note": "Only when the company's internal DNS also answers for the public domain: cert-manager then looks for its TXT records in public DNS. The cluster must reach these resolvers"
+            }
+          ],
+          "note": "Let's Encrypt cannot reach a Hub inside the company network, so cert-manager proves the names with TXT records in the domain's public DNS zone. Use names under the company's public domain, such as hub.acme.com: names such as hub.acme.local need your own certificate. Hub's own records stay in internal DNS. Choose where the public zone is hosted. For another DNS provider, use your own certificate",
+          "dnsProviders": {
+            "cloudflare": {
+              "title": "Cloudflare",
+              "steps": [
+                {
+                  "run": "kubectl create secret generic acme-dns -n gateway-system --from-literal=api-token={cloudflareToken}",
+                  "note": "Make the token in Cloudflare: My Profile, API Tokens, Create Token, template Edit zone DNS, with Zone Resources set to the domain of hub.host only"
+                }
+              ],
+              "values": {
+                "edge.tls.letsencrypt.dns.provider": "cloudflare",
+                "edge.tls.letsencrypt.dns.existingSecret": "acme-dns"
+              },
+              "verified": []
+            },
+            "route53": {
+              "title": "Amazon Route 53",
+              "steps": [
+                {
+                  "run": "aws iam create-policy --policy-name tkeeper-acme-dns --policy-document '{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"route53:GetChange\",\"Resource\":\"arn:aws:route53:::change/*\"},{\"Effect\":\"Allow\",\"Action\":[\"route53:ChangeResourceRecordSets\",\"route53:ListResourceRecordSets\"],\"Resource\":\"arn:aws:route53:::hostedzone/{hostedZoneId}\"},{\"Effect\":\"Allow\",\"Action\":\"route53:ListHostedZonesByName\",\"Resource\":\"*\"}]}'"
+                },
+                {
+                  "run": "aws iam create-user --user-name tkeeper-acme-dns"
+                },
+                {
+                  "run": "aws iam attach-user-policy --user-name tkeeper-acme-dns --policy-arn arn:aws:iam::{awsAccount}:policy/tkeeper-acme-dns"
+                },
+                {
+                  "run": "aws iam create-access-key --user-name tkeeper-acme-dns --query 'AccessKey.[AccessKeyId,SecretAccessKey]' --output text",
+                  "note": "Prints the key ID and its secret. Use them only in the next command"
+                },
+                {
+                  "run": "kubectl create secret generic acme-dns -n gateway-system --from-literal=access-key-id={awsAccessKeyId} --from-literal=secret-access-key={awsSecretAccessKey}",
+                  "note": "Keep the credential out of the values file. cert-manager reads it from this Secret"
+                }
+              ],
+              "values": {
+                "edge.tls.letsencrypt.dns.provider": "route53",
+                "edge.tls.letsencrypt.dns.existingSecret": "acme-dns",
+                "edge.tls.letsencrypt.dns.route53.region": "us-east-1",
+                "edge.tls.letsencrypt.dns.route53.hostedZoneID": "{hostedZoneId}"
+              },
+              "workloadIdentity": {
+                "eks": {
+                  "steps": [
+                    {
+                      "run": "aws iam create-policy --policy-name tkeeper-acme-dns --policy-document '{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"route53:GetChange\",\"Resource\":\"arn:aws:route53:::change/*\"},{\"Effect\":\"Allow\",\"Action\":[\"route53:ChangeResourceRecordSets\",\"route53:ListResourceRecordSets\"],\"Resource\":\"arn:aws:route53:::hostedzone/{hostedZoneId}\"},{\"Effect\":\"Allow\",\"Action\":\"route53:ListHostedZonesByName\",\"Resource\":\"*\"}]}'"
+                    },
+                    {
+                      "run": "aws iam create-role --role-name tkeeper-acme-dns --assume-role-policy-document '{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"pods.eks.amazonaws.com\"},\"Action\":[\"sts:AssumeRole\",\"sts:TagSession\"]}]}'"
+                    },
+                    {
+                      "run": "aws iam attach-role-policy --role-name tkeeper-acme-dns --policy-arn arn:aws:iam::{awsAccount}:policy/tkeeper-acme-dns"
+                    },
+                    {
+                      "run": "aws eks create-addon --region {region} --cluster-name {kubernetesCluster} --addon-name eks-pod-identity-agent",
+                      "note": "Skip when aws eks describe-addon --region {region} --cluster-name {kubernetesCluster} --addon-name eks-pod-identity-agent finds it"
+                    },
+                    {
+                      "run": "aws eks create-pod-identity-association --region {region} --cluster-name {kubernetesCluster} --namespace cert-manager --service-account cert-manager --role-arn arn:aws:iam::{awsAccount}:role/tkeeper-acme-dns"
+                    },
+                    {
+                      "run": "helm upgrade cert-manager oci://quay.io/jetstack/charts/cert-manager --version v1.21.3 -n cert-manager --reuse-values --set config.issuerAmbientCredentials=true"
+                    },
+                    {
+                      "run": "kubectl rollout restart -n cert-manager deployment/cert-manager"
+                    },
+                    {
+                      "run": "kubectl rollout status -n cert-manager deployment/cert-manager --timeout=5m"
+                    }
+                  ],
+                  "values": {
+                    "edge.tls.letsencrypt.dns.provider": "route53",
+                    "edge.tls.letsencrypt.dns.route53.region": "us-east-1",
+                    "edge.tls.letsencrypt.dns.route53.hostedZoneID": "{hostedZoneId}"
+                  },
+                  "note": "cert-manager uses the cluster's cloud identity, so no key leaves the cloud. Every Issuer in the cluster may then use that identity: the DNS zone's permissions are the limit",
+                  "verified": []
+                }
+              },
+              "verified": []
+            },
+            "azuredns": {
+              "title": "Azure DNS",
+              "steps": [
+                {
+                  "run": "az ad sp create-for-rbac --name tkeeper-acme-dns --role \"DNS Zone Contributor\" --scopes /subscriptions/{azureSubscription}/resourceGroups/{dnsResourceGroup}/providers/Microsoft.Network/dnszones/{dnsZone} --query \"[appId,password,tenant]\" -o tsv",
+                  "note": "Prints the client ID, its password and the tenant ID. Use the password only in the next command"
+                },
+                {
+                  "run": "kubectl create secret generic acme-dns -n gateway-system --from-literal=client-secret={azureClientSecret}",
+                  "note": "Keep the credential out of the values file. cert-manager reads it from this Secret"
+                }
+              ],
+              "values": {
+                "edge.tls.letsencrypt.dns.provider": "azuredns",
+                "edge.tls.letsencrypt.dns.existingSecret": "acme-dns",
+                "edge.tls.letsencrypt.dns.azuredns.subscriptionID": "{azureSubscription}",
+                "edge.tls.letsencrypt.dns.azuredns.resourceGroupName": "{dnsResourceGroup}",
+                "edge.tls.letsencrypt.dns.azuredns.hostedZoneName": "{dnsZone}",
+                "edge.tls.letsencrypt.dns.azuredns.tenantID": "{azureTenant}",
+                "edge.tls.letsencrypt.dns.azuredns.clientID": "{azureClientId}"
+              },
+              "workloadIdentity": {
+                "aks": {
+                  "steps": [
+                    {
+                      "run": "az aks update --resource-group {resourceGroup} --name {kubernetesCluster} --enable-oidc-issuer --enable-workload-identity",
+                      "note": "Skip when the cluster already has both"
+                    },
+                    {
+                      "run": "az identity create --name tkeeper-acme-dns --resource-group {resourceGroup} --query \"[clientId,principalId]\" -o tsv"
+                    },
+                    {
+                      "run": "az role assignment create --role \"DNS Zone Contributor\" --assignee-object-id {identityPrincipalId} --assignee-principal-type ServicePrincipal --scope /subscriptions/{azureSubscription}/resourceGroups/{dnsResourceGroup}/providers/Microsoft.Network/dnszones/{dnsZone}"
+                    },
+                    {
+                      "run": "az aks show --resource-group {resourceGroup} --name {kubernetesCluster} --query oidcIssuerProfile.issuerUrl -o tsv"
+                    },
+                    {
+                      "run": "az identity federated-credential create --name cert-manager --identity-name tkeeper-acme-dns --resource-group {resourceGroup} --issuer {aksOidcIssuer} --subject system:serviceaccount:cert-manager:cert-manager --audiences api://AzureADTokenExchange"
+                    },
+                    {
+                      "run": "helm upgrade cert-manager oci://quay.io/jetstack/charts/cert-manager --version v1.21.3 -n cert-manager --reuse-values --set config.issuerAmbientCredentials=true --set podLabels.azure\\.workload\\.identity/use=true --set serviceAccount.labels.azure\\.workload\\.identity/use=true"
+                    },
+                    {
+                      "run": "kubectl rollout status -n cert-manager deployment/cert-manager --timeout=5m"
+                    }
+                  ],
+                  "values": {
+                    "edge.tls.letsencrypt.dns.provider": "azuredns",
+                    "edge.tls.letsencrypt.dns.azuredns.subscriptionID": "{azureSubscription}",
+                    "edge.tls.letsencrypt.dns.azuredns.resourceGroupName": "{dnsResourceGroup}",
+                    "edge.tls.letsencrypt.dns.azuredns.hostedZoneName": "{dnsZone}",
+                    "edge.tls.letsencrypt.dns.azuredns.managedIdentityClientID": "{azureClientId}"
+                  },
+                  "note": "cert-manager uses the cluster's cloud identity, so no key leaves the cloud. Every Issuer in the cluster may then use that identity: the DNS zone's permissions are the limit",
+                  "verified": []
+                }
+              },
+              "verified": []
+            },
+            "clouddns": {
+              "title": "Google Cloud DNS",
+              "steps": [
+                {
+                  "run": "gcloud iam service-accounts create tkeeper-acme-dns --project={gcpProject}"
+                },
+                {
+                  "run": "gcloud projects add-iam-policy-binding {gcpProject} --member=serviceAccount:tkeeper-acme-dns@{gcpProject}.iam.gserviceaccount.com --role=roles/dns.admin --condition=None"
+                },
+                {
+                  "run": "gcloud iam service-accounts keys create key.json --iam-account=tkeeper-acme-dns@{gcpProject}.iam.gserviceaccount.com"
+                },
+                {
+                  "run": "kubectl create secret generic acme-dns -n gateway-system --from-file=key.json",
+                  "note": "Then delete key.json. Keep the credential out of the values file. cert-manager reads it from this Secret"
+                }
+              ],
+              "values": {
+                "edge.tls.letsencrypt.dns.provider": "clouddns",
+                "edge.tls.letsencrypt.dns.existingSecret": "acme-dns",
+                "edge.tls.letsencrypt.dns.clouddns.project": "{gcpProject}"
+              },
+              "workloadIdentity": {
+                "gke": {
+                  "steps": [
+                    {
+                      "run": "gcloud projects add-iam-policy-binding {gcpProject} --member=principal://iam.googleapis.com/projects/{gcpProjectNumber}/locations/global/workloadIdentityPools/{gcpProject}.svc.id.goog/subject/ns/cert-manager/sa/cert-manager --role=roles/dns.admin --condition=None",
+                      "note": "Needs Workload Identity Federation for GKE on the cluster and on the node pool cert-manager runs in"
+                    },
+                    {
+                      "run": "helm upgrade cert-manager oci://quay.io/jetstack/charts/cert-manager --version v1.21.3 -n cert-manager --reuse-values --set config.issuerAmbientCredentials=true"
+                    },
+                    {
+                      "run": "kubectl rollout restart -n cert-manager deployment/cert-manager"
+                    },
+                    {
+                      "run": "kubectl rollout status -n cert-manager deployment/cert-manager --timeout=5m"
+                    }
+                  ],
+                  "values": {
+                    "edge.tls.letsencrypt.dns.provider": "clouddns",
+                    "edge.tls.letsencrypt.dns.clouddns.project": "{gcpProject}"
+                  },
+                  "note": "cert-manager uses the cluster's cloud identity, so no key leaves the cloud. Every Issuer in the cluster may then use that identity: the DNS zone's permissions are the limit",
+                  "verified": []
+                }
+              },
+              "verified": []
+            },
+            "rfc2136": {
+              "title": "Your own DNS server with dynamic updates: BIND, PowerDNS or Knot",
+              "steps": [
+                {
+                  "run": "kubectl create secret generic acme-dns -n gateway-system --from-literal=tsig-secret={tsigSecret}",
+                  "note": "The server must accept updates signed with this key for the _acme-challenge records of the public zone"
+                }
+              ],
+              "values": {
+                "edge.tls.letsencrypt.dns.provider": "rfc2136",
+                "edge.tls.letsencrypt.dns.existingSecret": "acme-dns",
+                "edge.tls.letsencrypt.dns.rfc2136.nameserver": "{dnsServer}",
+                "edge.tls.letsencrypt.dns.rfc2136.tsigKeyName": "{tsigKeyName}",
+                "edge.tls.letsencrypt.dns.rfc2136.tsigAlgorithm": "HMACSHA256"
+              },
+              "verified": [
+                "hardened"
+              ]
+            }
+          },
+          "verified": [
+            "hardened"
+          ]
+        }
+      },
+      "verified": [
+        "hardened",
+        "self-managed"
+      ]
     },
     {
       "id": "federation-secrets",
@@ -646,6 +966,29 @@
         "Add the DNS records to the company's internal DNS. Names under the company's public domain, such as hub.acme.com, keep public certificate authorities an option; names such as hub.acme.local need the company's own certificate authority",
         "Approvers' phones and computers, agents and services reach Hub only from the company network or its VPN",
         "On own servers give MetalLB or kube-vip addresses from the company network"
+      ]
+    }
+  },
+  "certificates": {
+    "letsencrypt": {
+      "title": "No, get one for me",
+      "values": {
+        "edge.tls.mode": "letsencrypt"
+      },
+      "notes": [
+        "cert-manager gets a certificate for every public host from Let's Encrypt and renews it about a month before it expires",
+        "The private key is made in the cluster and never leaves it"
+      ]
+    },
+    "own": {
+      "title": "Yes, I have a certificate",
+      "values": {
+        "edge.tls.mode": "own"
+      },
+      "notes": [
+        "One certificate whose names cover hub.host, and keycloak.host and hub.oci.host when you use them, with its intermediate certificates and an unencrypted private key, both in PEM files",
+        "Every approver's phone and computer must trust the authority that signed it",
+        "Replace it before it expires, with the replace-certificate steps"
       ]
     }
   },

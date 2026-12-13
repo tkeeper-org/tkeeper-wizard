@@ -920,6 +920,10 @@
                 "type": "object"
               }
             }
+         ,
+            "tlsSecretName": {
+              "type": "string"
+            }
           },
           "additionalProperties": false
         },
@@ -937,6 +941,132 @@
             },
             "tlsSecretName": {
               "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "tls": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "letsencrypt",
+                "own"
+              ],
+              "description": "letsencrypt: cert-manager gets and renews the public certificate. own: you provide the TLS Secret"
+            },
+            "letsencrypt": {
+              "type": "object",
+              "properties": {
+                "email": {
+                  "type": "string"
+                },
+                "server": {
+                  "type": "string",
+                  "description": "production, staging or the https URL of an ACME directory"
+                },
+                "caBundle": {
+                  "type": "string"
+                },
+                "challenge": {
+                  "type": "string",
+                  "enum": [
+                    "http",
+                    "dns"
+                  ]
+                },
+                "dns": {
+                  "type": "object",
+                  "properties": {
+                    "provider": {
+                      "type": "string",
+                      "enum": [
+                        "",
+                        "cloudflare",
+                        "route53",
+                        "azuredns",
+                        "clouddns",
+                        "rfc2136"
+                      ]
+                    },
+                    "existingSecret": {
+                      "type": "string"
+                    },
+                    "route53": {
+                      "type": "object",
+                      "properties": {
+                        "region": {
+                          "type": "string"
+                        },
+                        "hostedZoneID": {
+                          "type": "string"
+                        },
+                        "role": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "azuredns": {
+                      "type": "object",
+                      "properties": {
+                        "subscriptionID": {
+                          "type": "string"
+                        },
+                        "resourceGroupName": {
+                          "type": "string"
+                        },
+                        "hostedZoneName": {
+                          "type": "string"
+                        },
+                        "tenantID": {
+                          "type": "string"
+                        },
+                        "clientID": {
+                          "type": "string"
+                        },
+                        "managedIdentityClientID": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "clouddns": {
+                      "type": "object",
+                      "properties": {
+                        "project": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "rfc2136": {
+                      "type": "object",
+                      "properties": {
+                        "nameserver": {
+                          "type": "string"
+                        },
+                        "tsigKeyName": {
+                          "type": "string"
+                        },
+                        "tsigAlgorithm": {
+                          "type": "string",
+                          "enum": [
+                            "HMACSHA256",
+                            "HMACSHA384",
+                            "HMACSHA512",
+                            "HMACSHA1"
+                          ]
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
             }
           },
           "additionalProperties": false

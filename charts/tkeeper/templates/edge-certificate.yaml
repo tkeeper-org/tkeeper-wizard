@@ -1,0 +1,115 @@
+{{- /*
+Public certificate from Let's Encrypt through cert-manager, next to the Secret the edge serves:
+the Gateway's namespace, or the release namespace for Ingress.
+*/ -}}
+{{- $hosts := include "tkeeper.publicHosts" . | fromJsonArray -}}
+{{- $tls := .Values.edge.tls -}}
+{{- if and $hosts (eq $tls.mode "letsencrypt") (ne .Values.edge.type "none") }}
+{{- $acme := $tls.letsencrypt -}}
+{{- $namespace := include "tkeeper.certificateNamespace" . -}}
+{{- $issuer := printf "%s-letsencrypt" .Values.cluster.name -}}
+{{- $servers := dict "production" "https://acme-v02.api.letsencrypt.org/directory" "staging" "https://acme-staging-v02.api.letsencrypt.org/directory" -}}
+{{- $dns := $acme.dns -}}
+{{- $secret := $dns.existingSecret -}}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $issuer }}
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "tkeeper.commonLabels" . | nindent 4 }}
+spec:
+  acme:
+    server: {{ get $servers $acme.server | default $acme.server | quote }}
+    {{- with $acme.email }}
+    email: {{ . | quote }}
+    {{- end }}
+    {{- with $acme.caBundle }}
+    caBundle: {{ . | b64enc }}
+    {{- end }}
+    privateKeySecretRef:
+      name: {{ $issuer }}-account
+    solvers:
+      {{- if eq $acme.challenge "http" }}
+      - http01:
+          {{- if eq .Values.edge.type "gateway" }}
+          gatewayHTTPRoute:
+            parentRefs:
+              {{- range .Values.edge.gateway.parentRefs }}
+              - {{ omit . "sectionName" "port" | merge (dict "kind" "Gateway") | toJson }}
+              {{- end }}
+          {{- else }}
+          ingress:
+            {{- with .Values.edge.ingress.className }}
+            ingressClassName: {{ . }}
+            {{- end }}
+          {{- end }}
+      {{- else }}
+      - dns01:
+          {{- if eq $dns.provider "cloudflare" }}
+          cloudflare:
+            apiTokenSecretRef: { name: {{ $secret }}, key: api-token }
+          {{- else if eq $dns.provider "route53" }}
+          route53:
+            region: {{ $dns.route53.region | quote }}
+            {{- with $dns.route53.hostedZoneID }}
+            hostedZoneID: {{ . | quote }}
+            {{- end }}
+            {{- with $dns.route53.role }}
+            role: {{ . | quote }}
+            {{- end }}
+            {{- with $secret }}
+            accessKeyIDSecretRef: { name: {{ . }}, key: access-key-id }
+            secretAccessKeySecretRef: { name: {{ . }}, key: secret-access-key }
+            {{- end }}
+          {{- else if eq $dns.provider "azuredns" }}
+          {{- $azure := $dns.azuredns }}
+          azureDNS:
+            environment: AzurePublicCloud
+            subscriptionID: {{ $azure.subscriptionID | quote }}
+            resourceGroupName: {{ $azure.resourceGroupName | quote }}
+            hostedZoneName: {{ $azure.hostedZoneName | quote }}
+            {{- if $secret }}
+            tenantID: {{ $azure.tenantID | quote }}
+            clientID: {{ $azure.clientID | quote }}
+            clientSecretSecretRef: { name: {{ $secret }}, key: client-secret }
+            {{- else if $azure.managedIdentityClientID }}
+            managedIdentity:
+              clientID: {{ $azure.managedIdentityClientID | quote }}
+            {{- end }}
+          {{- else if eq $dns.provider "clouddns" }}
+          cloudDNS:
+            project: {{ $dns.clouddns.project | quote }}
+            {{- with $secret }}
+            serviceAccountSecretRef: { name: {{ . }}, key: key.json }
+            {{- end }}
+          {{- else if eq $dns.provider "rfc2136" }}
+          rfc2136:
+            nameserver: {{ $dns.rfc2136.nameserver | quote }}
+            tsigKeyName: {{ $dns.rfc2136.tsigKeyName | quote }}
+            tsigAlgorithm: {{ $dns.rfc2136.tsigAlgorithm }}
+            tsigSecretSecretRef: { name: {{ $secret }}, key: tsig-secret }
+          {{- end }}
+      {{- end }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ .Values.cluster.name }}-public
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "tkeeper.commonLabels" . | nindent 4 }}
+spec:
+  secretName: {{ ternary .Values.edge.gateway.tlsSecretName .Values.edge.ingress.tlsSecretName (eq .Values.edge.type "gateway") }}
+  dnsNames:
+    {{- toYaml $hosts | nindent 4 }}
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    name: {{ $issuer }}
+    kind: Issuer
+    group: cert-manager.io
+{{- end }}

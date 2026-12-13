@@ -9,7 +9,7 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -27,6 +27,9 @@ jobs:
           - check: eks
             edition: ai
             topology: --hardened
+          - check: eks
+            edition: ai
+            topology: --hardened --own-certificate
           - check: aks
             edition: digital-assets
             topology: --federation
