@@ -2,7 +2,7 @@
 {{- $hub := include "tkeeper.hubName" . -}}
 {{- $sso := include "tkeeper.keycloakName" . -}}
 {{- $ns := .Release.Namespace -}}
-TKeeper {{ .Values.cluster.name }} ({{ .Values.edition }}) needs {{ .Values.cluster.threshold }} of {{ len $model.peers }} peers to sign.
+TKeeper {{ .Values.cluster.name }} ({{ .Values.edition }}) needs {{ include "tkeeper.threshold" . }} of {{ len $model.peers }} peers to sign.
 {{- if .Values.evaluation }}
 Evaluation only. Use test keys.
 {{- end }}
@@ -11,7 +11,7 @@ Evaluation only. Use test keys.
 {{- end }}
 {{- if $model.remote }}
 
-Exchange certificates with the other parties. Send each local certificate and verify its
+Exchange certificates with the other organization. Send each local certificate and verify its
 SPKI fingerprint over an independent channel.
 {{- range $model.local }}
 
@@ -19,7 +19,7 @@ SPKI fingerprint over an independent channel.
   kubectl get configmap {{ .fullname }}-identity -n {{ .namespace }} -o jsonpath='{.data.spki-sha256}'
 {{- end }}
 
-Set certificate and spkiSha256 on each remote entry in cluster.peers. Upgrade all parties
+Set certificate and spkiSha256 on each remote entry in cluster.peers. Upgrade both organizations
 with their complete values files before checking connectivity.
 {{- end }}
 

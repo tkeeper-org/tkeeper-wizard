@@ -1,10 +1,12 @@
-# Who controls the key. The chart refuses to render peers that do not fit the setup.
-#   solo        one keeper: 1-of-1
-#   cluster     threshold peers on separate nodes of this cluster, all installed by this release
-#   federation  threshold peers split between independent parties; each party installs fewer
-#               peers than cluster.threshold, so no party signs alone
-# cluster and federation need 1 < cluster.threshold < peers, so a lost peer can be recovered.
+# Who controls the key. Each setup fixes the number of peers and how many of them sign.
+#   solo        1 of 1: one keeper
+#   cluster     2 of 3: three peers on separate nodes of this cluster, all installed by this release
+#   federation  3 of 4: two organizations, a and b, each installs two peers, so neither signs alone
 setup: cluster
+
+# Organization this release belongs to in setup federation: a installs peers 1 and 2,
+# b installs peers 3 and 4.
+party: ""
 
 # Trial install on a laptop or a shared test cluster. Turns off the infrastructure checks:
 # dedicated node pool, one peer per node, no spot capacity, eviction protection, NetworkPolicy,
@@ -42,15 +44,10 @@ toolsImage:
 cluster:
   # Short name used in resource names and labels.
   name: tkeeper
-  # Signatures need `threshold` of the listed peers. The solo setup uses 1 with a single peer.
-  threshold: 2
-  # Every peer of the cluster, including peers installed by other parties.
-  # Peer ids start at 1 and must be consecutive.
-  peers:
-    - id: 1
-    - id: 2
-    - id: 3
-  # Example of a peer installed by another party:
+  # Settings per peer. Leave empty to use the defaults. When set, list every peer of the setup,
+  # including the other organization's in federation, with ids 1, 2, 3 and so on.
+  peers: []
+  # Example of a peer installed by the other organization:
   #   - id: 3
   #     internalUrl: https://keeper-3.partner.example.com:9090
   #     # Public API that Hub calls.
@@ -67,16 +64,13 @@ cluster:
   #   extraSans: []                 DNS names added to the peer certificate
   #   internal:                     cross-cluster exposure of the internal API
   #     service: { type: LoadBalancer, annotations: {}, loadBalancerSourceRanges: [] }
-  #   public:                       cross-cluster exposure of the public API to other parties' Hubs
+  #   public:                       cross-cluster exposure of the public API to the other organization's Hub
   #     service: { type: LoadBalancer, annotations: {}, loadBalancerSourceRanges: [] }
 
   # Peers allowed to start operations. Every other peer still takes part in operations but
   # cannot start one, and Hub never sends it a request. Empty: every peer. Must contain peer 1,
   # which orders approver registry changes.
   initiators: []
-
-# Ids of the peers this release installs. Empty means every peer in cluster.peers.
-localPeers: []
 
 # Creates the peer namespaces that differ from the release namespace.
 createNamespaces: false
@@ -97,8 +91,8 @@ trust:
 auth:
   # Identity providers whose access tokens keepers and Hub accept, rendered into both so they
   # cannot drift. Every keeper of a cluster needs the same list in the same order, so in setup
-  # federation all parties use one list. The first issuer may go without a subjectPrefix and a
-  # limit. Every later one is for agents, services or another party: it needs a subjectPrefix
+  # federation both organizations use one list. The first issuer may go without a subjectPrefix and a
+  # limit. Every later one is for agents, services or the other organization: it needs a subjectPrefix
   # and a permission limit. With keycloak.enabled the bundled Keycloak comes first, or takes the
   # place of an entry with `bundled: true`.
   issuers: []
@@ -124,7 +118,7 @@ auth:
   #    # auth.jwt.claims block for keepers. Overrides the preset when set.
   #    claims: {}
   # Issuer people sign in to this Hub with. Defaults to the bundled Keycloak, else the first
-  # issuer. In setup federation each party names its own.
+  # issuer. In setup federation each organization names its own.
   hubIssuer: ""
   refresh: 15m
   # Keeper rejects tokens if the last successful JWKS fetch is older than this.
@@ -136,7 +130,7 @@ auth:
 
 bootToken:
   # Secret with the shared peer enrollment token. Created by the setup Job when empty.
-  # Federation: every party uses the same Secret, handed over out of band.
+  # Federation: both organizations use the same Secret, handed over out of band.
   existingSecret: ""
   key: token
 
@@ -233,12 +227,12 @@ hub:
   mcpAllowedOrigins: []
   oci:
     # Public host of Hub's authority registry, for example oci.acme.example. Required in
-    # setup federation, where other parties' peers pull from it. Solo and cluster use the
+    # setup federation, where the other organization's peers pull from it. Solo and cluster use the
     # in-cluster address. Authority references keep this host: do not change it later.
     host: ""
     repository: tkeeper/authorities
     # Secret with `username` and `password` for registry reads. Created by the setup Job when
-    # empty. Federation: every party uses the same Secret, handed over out of band.
+    # empty. Federation: both organizations use the same Secret, handed over out of band.
     existingSecret: ""
   database:
     # JDBC URL of an external PostgreSQL 18 with pg_trgm. Empty: the bundled postgres.
@@ -310,7 +304,7 @@ edge:
 networkPolicy:
   enabled: true
   public:
-    # Sources besides Hub allowed to reach peer public APIs: other parties' Hubs in federation.
+    # Sources besides Hub allowed to reach peer public APIs: the other organization's Hub in federation.
     from: []
   internal:
     # Sources of remote peer traffic, for example [{ ipBlock: { cidr: 203.0.113.10/32 } }].

@@ -36,7 +36,7 @@ spec:
       {{- include "tkeeper.peerSelector" (dict "root" $root "peer" $peer) | nindent 6 }}
   policyTypes: [Ingress, Egress]
   ingress:
-    # Public API: Hub, helm test, and other parties' Hubs in federation.
+    # Public API: Hub, helm test, and the other organization's Hub in federation.
     - ports: [{ port: 8080, protocol: TCP }]
       from:
         {{- toYaml (list $hub $preflight) | nindent 8 }}

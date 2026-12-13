@@ -6,11 +6,6 @@ edition: ai
 
 cluster:
   name: demo
-  threshold: 2
-  peers:
-    - id: 1
-    - id: 2
-    - id: 3
 
 seal:
   shamir: { total: 3, threshold: 2 }

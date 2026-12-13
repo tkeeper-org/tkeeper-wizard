@@ -48,7 +48,7 @@ spec:
         {{- toYaml . | nindent 8 }}
     {{- end }}
     {{- if and $remotePorts $np.egress.remotePeers }}
-    # Public APIs of other parties' peers.
+    # Public APIs of the other organization's peers.
     - ports:
         {{- range uniq $remotePorts }}
         - { port: {{ . }}, protocol: TCP }

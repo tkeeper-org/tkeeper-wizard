@@ -111,8 +111,17 @@ def remove_bundled_gateway_api(docker, node, kubectl):
         [*kubectl, "get", "crd", "-o", "name"], capture_output=True, text=True, check=True).stdout, timeout=180)
 
 
-def install_gateway(docker, node, helm, kubectl, hosts):
+ENVOY_SERVICE = ("gateway.envoyproxy.io/owning-gateway-name=public,"
+                 "gateway.envoyproxy.io/owning-gateway-namespace=gateway-system")
+
+
+def load_balancer_annotations(exposure, platform):
+    return json.loads(CONTRACT.read_text())["exposures"][exposure]["loadBalancerAnnotations"].get(platform, {})
+
+
+def install_gateway(docker, node, helm, kubectl, hosts, exposure, platform):
     remove_bundled_gateway_api(docker, node, kubectl)
+    annotations = load_balancer_annotations(exposure, platform)
     with tempfile.TemporaryDirectory() as directory:
         key, cert = Path(directory) / "tls.key", Path(directory) / "tls.crt"
         subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
@@ -123,10 +132,17 @@ def install_gateway(docker, node, helm, kubectl, hosts):
         for path in (key, cert):
             subprocess.run([*docker, "cp", str(path), f"{node}:/tmp/edge/{path.name}"], check=True,
                            capture_output=True)
-        run_steps(prerequisite("gateway")["steps"], {"tlsCert": "/tmp/edge/tls.crt", "tlsKey": "/tmp/edge/tls.key"},
-                  helm, kubectl)
+        run_steps(prerequisite("gateway")["steps"], {"tlsCert": "/tmp/edge/tls.crt", "tlsKey": "/tmp/edge/tls.key",
+                                                     "loadBalancerAnnotations": json.dumps(annotations)}, helm, kubectl)
         subprocess.run([*docker, "exec", node, "rm", "-rf", "/tmp/edge"], check=True)
-        return cert.read_text()
+        certificate = cert.read_text()
+    service = json.loads(subprocess.run([*kubectl, "-n", "envoy-gateway-system", "get", "service", "-l", ENVOY_SERVICE,
+                                         "-o", "json"], capture_output=True, text=True, check=True).stdout)["items"]
+    present = service[0]["metadata"].get("annotations", {}) if service else {}
+    if not service or not present.items() >= annotations.items():
+        raise RuntimeError(f"Envoy's Service lacks the {exposure} annotations {annotations}: {present}")
+    print(f"Envoy's Service carries the {exposure} entry annotations {annotations}", flush=True)
+    return certificate
 
 
 def routes_accepted(kubectl, namespace):
@@ -139,9 +155,7 @@ def routes_accepted(kubectl, namespace):
 
 
 def check_edge(kubectl, namespace, image, certificate, hub, sso):
-    selector = ("gateway.envoyproxy.io/owning-gateway-name=public,"
-                "gateway.envoyproxy.io/owning-gateway-namespace=gateway-system")
-    address = subprocess.run([*kubectl, "-n", "envoy-gateway-system", "get", "service", "-l", selector, "-o",
+    address = subprocess.run([*kubectl, "-n", "envoy-gateway-system", "get", "service", "-l", ENVOY_SERVICE, "-o",
                               "jsonpath={.items[0].spec.clusterIP}"], capture_output=True, text=True,
                              check=True).stdout
     wait_for("Envoy Gateway to accept every route", lambda: routes_accepted(kubectl, namespace), timeout=180)

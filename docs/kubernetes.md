@@ -4,7 +4,7 @@ Start from the [example for your setup](../README.md#choose-a-setup). Keep the c
 
 ## Plan
 
-- **Quorum.** With three peers and `cluster.threshold: 2`, any two healthy peers can sign. Creating keys and some maintenance need all peers. A solo peer holds the whole key and stops signing while it is down.
+- **Quorum.** The setup fixes it: solo signs with its one peer, cluster with any two of three, federation with any three of four. Creating keys and some maintenance need all peers. A solo peer holds the whole key and stops signing while it is down.
 - **Custodians.** By default each restarted peer needs two of three custodians to unseal it (`seal.shamir`). Give every custodian their own OpenPGP encryption key and check they can decrypt a test message before you initialize.
 - **Hosts.** Pick permanent names for Hub (`hub.host`) and, in federation, the registry (`hub.oci.host`). Passkeys and authority references are bound to them.
 
@@ -53,6 +53,17 @@ On OKE every claim, PostgreSQL included, needs at least 50Gi.
 
 Pass through the Host and Authorization headers and don't buffer streaming responses.
 
+To keep Hub inside your company network, give your controller's Service the platform's internal load balancer annotation and add the DNS records to your internal DNS:
+
+| Platform | Annotation |
+| --- | --- |
+| EKS | `service.beta.kubernetes.io/aws-load-balancer-internal: "true"` |
+| GKE | `networking.gke.io/load-balancer-type: Internal` |
+| AKS | `service.beta.kubernetes.io/azure-load-balancer-internal: "true"` |
+| OKE | `service.beta.kubernetes.io/oci-load-balancer-internal: "true"` |
+
+On your own servers, give MetalLB or kube-vip addresses from the company network. Approvers, agents and services then reach Hub only from that network or its VPN.
+
 ## Sign-in
 
 ### Your own identity provider
@@ -98,12 +109,12 @@ If a peer that was initialized before comes up without its database, stop: that 
 
 ## Federation
 
-Each party runs one release in its own cluster and controls fewer peers than the threshold. All parties use the same edition, peer IDs, URLs, threshold, seal settings, issuer list (same order), permission limits and allowed registries. Each party sets its own `localPeers`, `auth.hubIssuer` and Hub hosts.
+Two organizations, A and B, each run one release with two peers in their own cluster: `party: a` installs peers 1 and 2, `party: b` installs peers 3 and 4. Signing needs three of the four, so neither organization signs alone. Both use the same edition, peer list, seal settings, issuer list (same order), permission limits and allowed registries. Each sets its own `party`, `auth.hubIssuer` and Hub hosts.
 
-1. Agree on a boot token (Secret key `token`) and registry credentials (`username`, `password`) over a secure channel. Every party creates both Secrets in its namespace.
-2. Connect the parties over private networking. Allow port 9090 between peers and port 8080 from the other parties' Hubs, in both the load balancers and the NetworkPolicies. Put routable DNS names in `extraSans`, `internalUrl` and `publicUrl`.
-3. Every party installs. Each peer publishes its certificate and waits for the others. Export it with the commands in the install notes and confirm every fingerprint with the other parties over a separate channel.
-4. Fill in each remote peer's `certificate` and `spkiSha256`, upgrade every release, then run `helm test` and initialize.
+1. Agree on a boot token (Secret key `token`) and registry credentials (`username`, `password`) over a secure channel. Both organizations create both Secrets in their namespace.
+2. Connect the organizations over private networking. Allow port 9090 between peers and port 8080 from the other organization's Hub, in both the load balancers and the NetworkPolicies. Put routable DNS names in `extraSans`, `internalUrl` and `publicUrl`.
+3. Both organizations install. Each peer publishes its certificate and waits for the others. Export it with the commands in the install notes and confirm every fingerprint with the other organization over a separate channel.
+4. Fill in each remote peer's `certificate` and `spkiSha256`, upgrade both releases, then run `helm test` and initialize.
 
 ## Maintenance
 

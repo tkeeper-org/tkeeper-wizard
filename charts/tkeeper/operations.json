@@ -26,9 +26,10 @@
     "kubernetesVersion": "Kubernetes version of the cluster, for example v1.34.1",
     "nodeImage": "OCID of an Oracle Linux OKE node image for that version",
     "placements": "JSON list with one {\"availabilityDomain\", \"subnetId\"} per availability domain",
-    "bootToken": "Peer enrollment token shared by every party: one party runs openssl rand -base64 36 and hands the result to the others over a channel they already trust",
-    "registryPassword": "Password every party's keepers use to read authorities from every Hub: made and handed over like bootToken",
-    "address": "IP address or host name a LoadBalancer was given"
+    "bootToken": "Peer enrollment token shared by both organizations: organization a runs openssl rand -base64 36 and hands the result to b over a channel they already trust",
+    "registryPassword": "Password both organizations' keepers use to read authorities from both Hubs: made and handed over like bootToken",
+    "address": "IP address or host name a LoadBalancer was given",
+    "loadBalancerAnnotations": "JSON object of annotations for Envoy's Service: exposures.<exposure>.loadBalancerAnnotations.<platform>, or {} when the platform has none"
   },
   "lockedAfterInstall": {
     "setup": [
@@ -40,15 +41,9 @@
     "edition": [
       "edition"
     ],
-    "threshold": [
-      "cluster.threshold"
-    ],
-    "total": [
-      "cluster.peers"
-    ],
     "local": [
       "cluster.name",
-      "localPeers",
+      "party",
       "cluster.peers[].namespace"
     ],
     "storage": [
@@ -119,7 +114,7 @@
     },
     {
       "id": "exchange-certificates",
-      "title": "Exchange peer certificates with the other parties",
+      "title": "Exchange peer certificates with the other organization",
       "setups": [
         "federation"
       ],
@@ -135,7 +130,7 @@
             "cluster.peers[].certificate",
             "cluster.peers[].spkiSha256"
           ],
-          "note": "Verify every fingerprint with its party over an independent channel"
+          "note": "Verify every fingerprint with the other organization over an independent channel"
         },
         {
           "run": "helm upgrade {release} {chart} -n {namespace} -f {values}"
@@ -314,10 +309,11 @@
   "verification": {
     "evaluation": "Floci EKS (ai), GKE (digital-assets, one namespace per peer), AKS (agentic-finance) and OKE (pki, solo) with evaluation true",
     "hardened": "Floci EKS with evaluation false: tainted keeper pool, one peer per node and zone, public Hub and Keycloak hosts, Gateway API routes",
-    "federation": "Floci AKS: three parties in separate namespaces, one release and one peer each, NetworkPolicy between parties",
+    "federation": "Floci AKS: organizations a and b in separate namespaces, one release, Keycloak, Hub and two peers each, NetworkPolicy between them. Each signs 3 of 4 through its own Hub; keepers cap b's issuer by its limit",
     "self-managed": "Plain k3s with three joined machines labelled, zoned and tainted by the keeper-nodes commands, storage from the storage manifest, Envoy Gateway in front of Hub and Keycloak",
     "pools": "aws 2.43, gcloud 595 and oci 3.98 ran the commands against Floci, which then held the pool: three on-demand machines in three zones with the keeper label and taint. Floci OKE does not keep node labels, so OKE is checked for size and placement",
-    "pools-parse": "az 2.94 parsed the command and stopped only at sign-in: Floci gives az no route to Azure Resource Manager"
+    "pools-parse": "az 2.94 parsed the command and stopped only at sign-in: Floci gives az no route to Azure Resource Manager",
+    "internal-entry": "Floci EKS with evaluation false and exposure internal: Envoy's Service carries the EKS internal annotation and Hub and Keycloak answer through it. k3s gives every LoadBalancer a node address, so whether the cloud makes a private load balancer is not checked"
   },
   "prerequisites": [
     {
@@ -329,7 +325,7 @@
         "federation"
       ],
       "evaluation": false,
-      "count": "One machine per local peer: 1 for solo, every peer for cluster, this party's peers for federation",
+      "count": "One machine per local peer: 1 for solo, 3 for cluster, 2 for each organization in federation",
       "platforms": {
         "self-managed": {
           "steps": [
@@ -490,7 +486,7 @@
     },
     {
       "id": "gateway",
-      "title": "Public HTTPS entry with Envoy Gateway",
+      "title": "HTTPS entry for Hub with Envoy Gateway",
       "setups": [
         "solo",
         "cluster",
@@ -516,14 +512,14 @@
           "run": "kubectl create secret tls public-tls -n gateway-system --cert={tlsCert} --key={tlsKey}"
         },
         {
-          "apply": "apiVersion: gateway.networking.k8s.io/v1\nkind: GatewayClass\nmetadata:\n  name: envoy\nspec:\n  controllerName: gateway.envoyproxy.io/gatewayclass-controller\n---\napiVersion: gateway.networking.k8s.io/v1\nkind: Gateway\nmetadata:\n  name: public\n  namespace: gateway-system\nspec:\n  gatewayClassName: envoy\n  listeners:\n    - name: https\n      protocol: HTTPS\n      port: 443\n      tls:\n        mode: Terminate\n        certificateRefs:\n          - { kind: Secret, name: public-tls }\n      allowedRoutes:\n        namespaces:\n          from: All\n"
+          "apply": "apiVersion: gateway.envoyproxy.io/v1alpha1\nkind: EnvoyProxy\nmetadata:\n  name: public\n  namespace: gateway-system\nspec:\n  provider:\n    type: Kubernetes\n    kubernetes:\n      envoyService:\n        annotations: {loadBalancerAnnotations}\n---\napiVersion: gateway.networking.k8s.io/v1\nkind: GatewayClass\nmetadata:\n  name: envoy\nspec:\n  controllerName: gateway.envoyproxy.io/gatewayclass-controller\n  parametersRef:\n    group: gateway.envoyproxy.io\n    kind: EnvoyProxy\n    name: public\n    namespace: gateway-system\n---\napiVersion: gateway.networking.k8s.io/v1\nkind: Gateway\nmetadata:\n  name: public\n  namespace: gateway-system\nspec:\n  gatewayClassName: envoy\n  listeners:\n    - name: https\n      protocol: HTTPS\n      port: 443\n      tls:\n        mode: Terminate\n        certificateRefs:\n          - { kind: Secret, name: public-tls }\n      allowedRoutes:\n        namespaces:\n          from: All\n"
         },
         {
           "run": "kubectl wait --timeout=5m -n gateway-system gateway/public --for=condition=Programmed"
         },
         {
           "run": "kubectl get gateway public -n gateway-system -o jsonpath={.status.addresses[0].value}",
-          "note": "Point the DNS records of hub.host, keycloak.host and hub.oci.host to this address"
+          "note": "Point the DNS records of hub.host, keycloak.host and hub.oci.host to this address, in the DNS the chosen exposure names"
         }
       ],
       "values": {
@@ -547,13 +543,14 @@
       },
       "verified": [
         "hardened",
-        "self-managed"
+        "self-managed",
+        "internal-entry"
       ],
-      "note": "Envoy's Service needs a LoadBalancer. On own servers without one, install MetalLB or kube-vip first"
+      "note": "Envoy's Service needs a LoadBalancer. On own servers without one, install MetalLB or kube-vip first, with addresses from the network Hub is opened from"
     },
     {
       "id": "federation-secrets",
-      "title": "Secrets every party shares",
+      "title": "Secrets both organizations share",
       "setups": [
         "federation"
       ],
@@ -577,24 +574,24 @@
         "bootToken.existingSecret": "tkeeper-boot",
         "hub.oci.existingSecret": "tkeeper-registry"
       },
-      "note": "Every party creates the same two Secrets with the same values before installing",
+      "note": "Both organizations create the same two Secrets with the same values before installing",
       "verified": [
         "federation"
       ]
     },
     {
       "id": "peer-exposure",
-      "title": "Peers reachable by the other parties",
+      "title": "Peers reachable by the other organization",
       "setups": [
         "federation"
       ],
       "evaluation": true,
       "fields": {
-        "cluster.peers[].internal.service": "Own peers: {type: LoadBalancer, loadBalancerSourceRanges: [other parties' keeper egress CIDRs], annotations: the cloud's internal or external load balancer annotations}",
-        "cluster.peers[].public.service": "Own peers: {type: LoadBalancer, loadBalancerSourceRanges: [other parties' Hub egress CIDRs]}",
-        "cluster.peers[].extraSans": "Own peers: the DNS names other parties use to reach this peer",
-        "cluster.peers[].internalUrl": "Other parties' peers: https://<their name>:9090",
-        "cluster.peers[].publicUrl": "Other parties' peers: https://<their name>:8080"
+        "cluster.peers[].internal.service": "Own peers: {type: LoadBalancer, loadBalancerSourceRanges: [the other organization's keeper egress CIDRs], annotations: exposures.internal.loadBalancerAnnotations for the platform when the organizations connect over private links}",
+        "cluster.peers[].public.service": "Own peers: {type: LoadBalancer, loadBalancerSourceRanges: [the other organization's Hub egress CIDRs]}",
+        "cluster.peers[].extraSans": "Own peers: the DNS names the other organization uses to reach this peer",
+        "cluster.peers[].internalUrl": "The other organization's peers: https://<their name>:9090",
+        "cluster.peers[].publicUrl": "The other organization's peers: https://<their name>:8080"
       },
       "steps": [
         {
@@ -604,7 +601,7 @@
         {
           "run": "kubectl get service {cluster}-{peer}-internal-external {cluster}-{peer}-public -n {peerNamespace} -o jsonpath={.items[*].status.loadBalancer.ingress[0]}",
           "each": "localPeers",
-          "note": "Point each extraSans name at its address, then hand the other parties the URLs together with the peer certificate from exchange-certificates"
+          "note": "Point each extraSans name at its address, then hand the other organization the URLs together with the peer certificate from exchange-certificates"
         }
       ],
       "after": "install",
@@ -620,10 +617,41 @@
     "oke": "Oracle OKE",
     "self-managed": "Own servers with Kubernetes installed by the customer"
   },
+  "exposures": {
+    "internet": {
+      "title": "Hub opens from the internet",
+      "loadBalancerAnnotations": {},
+      "notes": [
+        "Add the DNS records to the domain's public DNS"
+      ]
+    },
+    "internal": {
+      "title": "Hub opens only inside the company network",
+      "loadBalancerAnnotations": {
+        "eks": {
+          "service.beta.kubernetes.io/aws-load-balancer-internal": "true"
+        },
+        "gke": {
+          "networking.gke.io/load-balancer-type": "Internal"
+        },
+        "aks": {
+          "service.beta.kubernetes.io/azure-load-balancer-internal": "true"
+        },
+        "oke": {
+          "service.beta.kubernetes.io/oci-load-balancer-internal": "true"
+        }
+      },
+      "notes": [
+        "Add the DNS records to the company's internal DNS. Names under the company's public domain, such as hub.acme.com, keep public certificate authorities an option; names such as hub.acme.local need the company's own certificate authority",
+        "Approvers' phones and computers, agents and services reach Hub only from the company network or its VPN",
+        "On own servers give MetalLB or kube-vip addresses from the company network"
+      ]
+    }
+  },
   "lists": {
     "keeperNodes": "Machines for keeper peers, each with {node} and {zone}",
-    "partyNamespaces": "The release namespace and every namespace of this party's own peers, each as {namespace}",
-    "localPeers": "This party's own peers, each with {peer} and {peerNamespace}",
+    "partyNamespaces": "The release namespace and every namespace of this organization's own peers, each as {namespace}",
+    "localPeers": "This release's own peers, each with {peer} and {peerNamespace}: peer 1 for solo, 1 to 3 for cluster, 1 and 2 for organization a, 3 and 4 for organization b",
     "recoveryPeers": "Peers in recoveryPeers, each with {peer} and {peerNamespace}"
   }
 }

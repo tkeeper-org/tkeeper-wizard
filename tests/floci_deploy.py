@@ -348,7 +348,7 @@ def deploy(docker, node, kubeconfig, args, platform):
     if args.edition:
         values += ["--set", f"edition={args.edition}"]
     if args.solo:
-        values += ["--set", "setup=solo,cluster.threshold=1", "--set-json", 'cluster.peers=[{"id":1}]']
+        values += ["--set", "setup=solo"]
     if split:
         members = [{"id": i, "namespace": ns} for i, ns in enumerate(peers.values(), 1)]
         values += ["--set", "createNamespaces=true", "--set-json", "cluster.peers=" + json.dumps(members)]
@@ -366,7 +366,9 @@ def deploy(docker, node, kubeconfig, args, platform):
         values += ["--set", "storage.className=test-retain"]
     edge_certificate = None
     if args.hardened:
-        edge_certificate = install_gateway(docker, node, helm[:-2], kubectl[:-2], list(EDGE_HOSTS.values()))
+        exposure = "internet" if platform == SELF_MANAGED else "internal"
+        edge_certificate = install_gateway(docker, node, helm[:-2], kubectl[:-2], list(EDGE_HOSTS.values()),
+                                           exposure, platform)
         print("Envoy Gateway installed from the landing's steps", flush=True)
     capacity = EXCLUDED_CAPACITY.get(platform)
     if capacity:

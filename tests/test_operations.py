@@ -2,6 +2,8 @@ import json
 import re
 import unittest
 
+import yaml
+
 from test_chart import CHART, manifests
 
 
@@ -86,6 +88,23 @@ class OperationsContractTest(unittest.TestCase):
                     with self.subTest(operation=operation["id"], command=step[kind]):
                         self.assertIn(step["each"], CONTRACT["lists"])
 
+    def test_exposures_reach_envoys_service(self):
+        gateway = next(e for e in CONTRACT["prerequisites"] if e["id"] == "gateway")
+        manifest = next(step["apply"] for step in gateway["steps"] if "apply" in step)
+        for exposure, entry in CONTRACT["exposures"].items():
+            self.assertLessEqual(set(entry["loadBalancerAnnotations"]), set(CONTRACT["platforms"]))
+            for platform in CONTRACT["platforms"]:
+                annotations = entry["loadBalancerAnnotations"].get(platform, {})
+                with self.subTest(exposure=exposure, platform=platform):
+                    filled = manifest.replace("{loadBalancerAnnotations}", json.dumps(annotations))
+                    documents = {doc["kind"]: doc for doc in yaml.safe_load_all(filled)}
+                    proxy = documents["EnvoyProxy"]
+                    self.assertEqual(proxy["spec"]["provider"]["kubernetes"]["envoyService"]["annotations"], annotations)
+                    reference = documents["GatewayClass"]["spec"]["parametersRef"]
+                    self.assertEqual((reference["kind"], reference["name"], reference["namespace"]),
+                                     ("EnvoyProxy", proxy["metadata"]["name"], proxy["metadata"]["namespace"]))
+        self.assertTrue(CONTRACT["exposures"]["internal"]["loadBalancerAnnotations"].keys() >= {"eks", "gke", "aks", "oke"})
+
     def test_platform_storage_matches_the_schema(self):
         targets = set(SCHEMA["properties"]["storage"]["properties"]["createFor"]["enum"]) - {""}
         storage = next(e for e in CONTRACT["prerequisites"] if e["id"] == "storage")["platforms"]
@@ -98,15 +117,14 @@ class OperationsContractTest(unittest.TestCase):
         kinds = {"deploy": "Deployment", "configmap": "ConfigMap", "pod": "StatefulSet"}
         exposed = {"service": {"type": "LoadBalancer", "loadBalancerSourceRanges": ["198.51.100.0/24"]}}
         others = [{"ipBlock": {"cidr": "198.51.100.0/24"}}]
-        resources |= manifests("cluster-gke", setup="federation", localPeers=[2], bootToken={"existingSecret": "b"},
+        remote = [{"id": i, "internalUrl": f"https://p{i}.example.com:9090", "publicUrl": f"https://p{i}.example.com:8080"}
+                  for i in (3, 4)]
+        resources |= manifests("cluster-gke", setup="federation", party="a", bootToken={"existingSecret": "b"},
                                networkPolicy={"egress": {"remotePeers": others}, "internal": {"from": others},
                                               "public": {"from": others}},
-                               hub={"oci": {"existingSecret": "r", "host": "registry.example.com"}}, cluster={"name": "acme", "threshold": 2, "peers": [
-                                   {"id": 1, "internalUrl": "https://p1.example.com:9090",
-                                    "publicUrl": "https://p1.example.com:8080"},
-                                   {"id": 2, "internal": exposed, "public": exposed},
-                                   {"id": 3, "internalUrl": "https://p3.example.com:9090",
-                                    "publicUrl": "https://p3.example.com:8080"}]})
+                               hub={"oci": {"existingSecret": "r", "host": "registry.example.com"}},
+                               cluster={"name": "acme", "peers": [{"id": 1}, {"id": 2, "internal": exposed,
+                                                                             "public": exposed}, *remote]})
         kinds["service"] = "Service"
         for operation, step in steps("run"):
             command = step["run"]

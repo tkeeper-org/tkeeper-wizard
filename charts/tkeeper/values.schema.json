@@ -12,6 +12,11 @@
       ],
       "description": "Who controls the key"
     },
+    "party": {
+      "type": "string",
+      "enum": ["", "a", "b"],
+      "description": "Organization of this release in setup federation: a installs peers 1 and 2, b installs peers 3 and 4"
+    },
     "evaluation": {
       "type": "boolean",
       "description": "Trial install. Never hold real keys in it"
@@ -47,11 +52,7 @@
         },
         "pullPolicy": {
           "type": "string",
-          "enum": [
-            "Always",
-            "IfNotPresent",
-            "Never"
-          ]
+          "enum": ["Always", "IfNotPresent", "Never"]
         },
         "pullSecrets": {
           "type": "array",
@@ -87,7 +88,11 @@
         },
         "pullPolicy": {
           "type": "string",
-          "enum": ["Always", "IfNotPresent", "Never"]
+          "enum": [
+            "Always",
+            "IfNotPresent",
+            "Never"
+          ]
         }
       },
       "additionalProperties": false
@@ -99,11 +104,6 @@
           "type": "string",
           "pattern": "^[a-z]([-a-z0-9]{0,38}[a-z0-9])?$",
           "description": "Short name used in resource names"
-        },
-        "threshold": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 255
         },
         "peers": {
           "type": "array",
@@ -217,8 +217,7 @@
               "id"
             ]
           },
-          "minItems": 1,
-          "maxItems": 255
+          "maxItems": 4
         },
         "initiators": {
           "type": "array",
@@ -233,19 +232,8 @@
       },
       "additionalProperties": false,
       "required": [
-        "name",
-        "threshold",
-        "peers"
+        "name"
       ]
-    },
-    "localPeers": {
-      "type": "array",
-      "items": {
-        "type": "integer",
-        "minimum": 1,
-        "maximum": 255
-      },
-      "uniqueItems": true
     },
     "createNamespaces": {
       "type": "boolean"
@@ -505,7 +493,13 @@
       "properties": {
         "createFor": {
           "type": "string",
-          "enum": ["", "eks", "gke", "aks", "oke"],
+          "enum": [
+            "",
+            "eks",
+            "gke",
+            "aks",
+            "oke"
+          ],
           "description": "Create a retained CSI class for this provider. Empty uses an existing class."
         },
         "className": {

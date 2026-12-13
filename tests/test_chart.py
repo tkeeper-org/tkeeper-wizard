@@ -98,32 +98,47 @@ class ChartTest(unittest.TestCase):
             self.assertEqual(set(anti["namespaces"]), {"tkeeper-1", "tkeeper-2", "tkeeper-3"})
             self.assertIn({"key": "tkeeper.org/peer", "operator": "Exists"}, anti["labelSelector"]["matchExpressions"])
 
-    def test_federated_parties_agree_on_membership_and_limit_ingress(self):
+    def test_federated_organizations_agree_on_membership_and_limit_ingress(self):
         clusters = []
-        for index, party in enumerate("abc", 1):
+        for party, own in (("a", (1, 2)), ("b", (3, 4))):
             example = "federation-" + party
             resources = manifests(example)
             cluster = manifest(resources)["cluster"]
-            local_peer = cluster["peers"][index - 1]
-            self.assertEqual(local_peer["publicUrl"], f"https://acme-{index}-public.tkeeper.svc:8080")
-            for remote in cluster["peers"]:
-                if remote["id"] != index:
-                    self.assertIn(f"keeper-{remote['id']}.", remote["publicUrl"])
+            for peer in cluster["peers"]:
+                if peer["id"] in own:
+                    self.assertEqual(peer["publicUrl"], f"https://acme-{peer['id']}-public.smoke.svc:8080")
+                else:
+                    self.assertIn(f"keeper-{peer['id']}.", peer["publicUrl"])
             clusters.append((cluster["threshold"], [p["id"] for p in cluster["peers"]]))
-            name = f"acme-{index}"
             local = [n for kind, n in resources if kind == "StatefulSet" and n != "acme-postgres"]
-            self.assertEqual(local, [name])
+            self.assertEqual(sorted(local), [f"acme-{i}" for i in own])
             values = yaml.safe_load((EXAMPLES / f"{example}.yaml").read_text())
-            peer = values["cluster"]["peers"][index - 1]
-            for api, suffix in (("internal", "-internal-external"), ("public", "-public")):
-                service = resources["Service", name + suffix]["spec"]
-                self.assertEqual(service["loadBalancerSourceRanges"], peer[api]["service"]["loadBalancerSourceRanges"])
-                self.assertTrue(service["publishNotReadyAddresses"])
-            for component in (name, "acme-hub"):
-                rules = resources["NetworkPolicy", component]["spec"]["egress"]
-                self.assertIn(values["networkPolicy"]["egress"]["remotePeers"], [r.get("to") for r in rules])
-        self.assertEqual(clusters[0], clusters[1])
-        self.assertEqual(clusters[0], clusters[2])
+            for index in own:
+                name = f"acme-{index}"
+                peer = values["cluster"]["peers"][index - 1]
+                for api, suffix in (("internal", "-internal-external"), ("public", "-public")):
+                    service = resources["Service", name + suffix]["spec"]
+                    self.assertEqual(service["loadBalancerSourceRanges"],
+                                     peer[api]["service"]["loadBalancerSourceRanges"])
+                    self.assertTrue(service["publishNotReadyAddresses"])
+                for component in (name, "acme-hub"):
+                    rules = resources["NetworkPolicy", component]["spec"]["egress"]
+                    self.assertIn(values["networkPolicy"]["egress"]["remotePeers"], [r.get("to") for r in rules])
+        self.assertEqual(clusters, [(3, [1, 2, 3, 4])] * 2)
+
+    def test_setups_fix_quorum_and_peers(self):
+        for setup, threshold, peers, extra in (
+                ("solo", 1, 1, {}), ("cluster", 2, 3, {}),
+                ("federation", 3, 4, {"party": "a", "bootToken": {"existingSecret": "b"},
+                                      "hub": {"oci": {"existingSecret": "r"}},
+                                      "networkPolicy": {"egress": {"remotePeers": [{"ipBlock": {"cidr": "192.0.2.0/24"}}]}},
+                                      "cluster": {"name": "demo", "peers": [{"id": 1}, {"id": 2}, *[
+                                          {"id": i, "internalUrl": f"https://p{i}.example:9090",
+                                           "publicUrl": f"https://p{i}.example:8080"} for i in (3, 4)]]}})):
+            with self.subTest(setup=setup):
+                resources = manifests(setup=setup, **extra)
+                cluster = manifest(resources, "demo")["cluster"]
+                self.assertEqual((cluster["threshold"], len(cluster["peers"])), (threshold, peers))
 
     def test_upgrade_preserves_claims_and_defers_recovery_to_selected_peers(self):
         initial = manifests("cluster-gke")
@@ -159,9 +174,12 @@ class ChartTest(unittest.TestCase):
 
     def test_invalid_values(self):
         cases = (
-            ("evaluation", "cluster.threshold=3", "1 < cluster.threshold < peers"),
-            ("federation-a", "localPeers={1,2}", "enough to reach threshold"),
-            ("federation-a", "cluster.peers[1].internalUrl=", "explicit internalUrl"),
+            ("evaluation", "cluster.threshold=3", "additional properties 'threshold' not allowed"),
+            ("evaluation", "localPeers={1}", "additional properties 'localPeers' not allowed"),
+            ("evaluation", "party=a", "party is only for setup federation"),
+            ("federation-a", "party=", "setup federation needs party"),
+            ("evaluation", "cluster.peers[0].id=1", "list exactly 3 in cluster.peers"),
+            ("federation-a", "cluster.peers[2].internalUrl=", "set its internalUrl and publicUrl"),
             ("solo", "networkPolicy.enabled=false", "networkPolicy.enabled is required"),
             ("solo", "image.tag=custom", "image.digest"),
             ("evaluation", "image.repository=quay.io/tkeeper/keeper-recovery", "match edition"),

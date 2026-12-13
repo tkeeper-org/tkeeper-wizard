@@ -15,7 +15,7 @@
 {{- $peers = append $peers $peer -}}
 {{- end -}}
 {{- $manifest := dict
-  "cluster" (dict "name" .Values.cluster.name "threshold" (int .Values.cluster.threshold) "peers" $peers)
+  "cluster" (dict "name" .Values.cluster.name "threshold" (int (include "tkeeper.threshold" .)) "peers" $peers)
   "seal" (dict "shamir" (dict "total" (int .Values.seal.shamir.total) "threshold" (int .Values.seal.shamir.threshold)))
   "publicTls" (dict "mode" .Values.publicTls.mode) -}}
 apiVersion: v1

@@ -1,50 +1,48 @@
-# Federation setup, 2 of 3 nodes: three parties, each runs one peer and its own Hub.
-# The three files share the cluster manifest and the issuer list; localPeers, the Hub hosts and
-# auth.hubIssuer differ. Party A bundles Keycloak; B signs in with Entra ID, C with Auth0.
-# Shared out of band before install, the same in every party's namespace:
-#   Secret acme-boot      key token                 peer enrollment token
-#   Secret acme-oci-pull  keys username, password   read access to every party's authority registry
+# Federation setup, 3 of 4 nodes: organizations A and B each run two peers and their own Hub,
+# so neither signs alone. Both files share the peer list and the issuer list; party, the Hub hosts
+# and auth.hubIssuer differ. A signs in with the bundled Keycloak, B with Entra ID.
+# Shared out of band before install, the same in both organizations' namespaces:
+#   Secret tkeeper-boot      key token                 peer enrollment token
+#   Secret tkeeper-registry  keys username, password   read access to both authority registries
 setup: federation
 edition: digital-assets
-
-localPeers: [2]
+party: b
 
 cluster:
   name: acme
-  threshold: 2
   peers:
     - id: 1
-      namespace: tkeeper
       internalUrl: https://keeper-1.a.acme.example:9090
       publicUrl: https://keeper-1.a.acme.example:8080
-      extraSans: [keeper-1.a.acme.example]
-      internal: { service: { type: LoadBalancer, loadBalancerSourceRanges: [198.51.100.20/32, 203.0.113.30/32] } }
-      public: { service: { type: LoadBalancer, loadBalancerSourceRanges: [198.51.100.20/32, 203.0.113.30/32] } }
-      certificate: ""   # peer 1 certificate, published by party A
+      certificate: ""   # published by organization A
       spkiSha256: ""
     - id: 2
-      namespace: tkeeper
-      internalUrl: https://keeper-2.b.acme.example:9090
-      publicUrl: https://keeper-2.b.acme.example:8080
-      extraSans: [keeper-2.b.acme.example]
-      internal: { service: { type: LoadBalancer, loadBalancerSourceRanges: [192.0.2.10/32, 203.0.113.30/32] } }
-      public: { service: { type: LoadBalancer, loadBalancerSourceRanges: [192.0.2.10/32, 203.0.113.30/32] } }
-      certificate: ""
+      internalUrl: https://keeper-2.a.acme.example:9090
+      publicUrl: https://keeper-2.a.acme.example:8080
+      certificate: ""   # published by organization A
       spkiSha256: ""
     - id: 3
-      namespace: tkeeper
-      internalUrl: https://keeper-3.c.acme.example:9090
-      publicUrl: https://keeper-3.c.acme.example:8080
-      extraSans: [keeper-3.c.acme.example]
-      internal: { service: { type: LoadBalancer, loadBalancerSourceRanges: [192.0.2.10/32, 198.51.100.20/32] } }
-      public: { service: { type: LoadBalancer, loadBalancerSourceRanges: [192.0.2.10/32, 198.51.100.20/32] } }
+      internalUrl: https://keeper-3.b.acme.example:9090
+      publicUrl: https://keeper-3.b.acme.example:8080
+      extraSans: [keeper-3.b.acme.example]
+      internal: { service: { type: LoadBalancer, loadBalancerSourceRanges: [198.51.100.20/32] } }
+      public: { service: { type: LoadBalancer, loadBalancerSourceRanges: [198.51.100.20/32] } }
+      certificate: ""
+      spkiSha256: ""
+    - id: 4
+      internalUrl: https://keeper-4.b.acme.example:9090
+      publicUrl: https://keeper-4.b.acme.example:8080
+      extraSans: [keeper-4.b.acme.example]
+      internal: { service: { type: LoadBalancer, loadBalancerSourceRanges: [198.51.100.20/32] } }
+      public: { service: { type: LoadBalancer, loadBalancerSourceRanges: [198.51.100.20/32] } }
       certificate: ""
       spkiSha256: ""
 
 bootToken:
-  existingSecret: acme-boot
+  existingSecret: tkeeper-boot
 
-# Same list, same order for every party. Each party's users are capped by its limit everywhere.
+# Same list, same order in both organizations. B's users are capped by its limit on every keeper:
+# its custodians unseal, its people and agents sign.
 auth:
   issuers:
     - issuer: https://sso.a.acme.example/realms/tkeeper
@@ -57,24 +55,16 @@ auth:
       jwksUrl: https://login.microsoftonline.com/<tenant-b>/discovery/v2.0/keys
       audience: api://tkeeper
       subjectPrefix: "b:"
-      limit: [tkeeper.key.*.public, tkeeper.key.*.sign]
-    - issuer: https://acme-c.eu.auth0.com/
-      preset: auth0
-      jwksUrl: https://acme-c.eu.auth0.com/.well-known/jwks.json
-      audience: tkeeper
-      subjectPrefix: "c:"
-      limit: [tkeeper.key.*.public, tkeeper.key.*.sign]
+      limit: [tkeeper.system.unseal, tkeeper.key.*.public, tkeeper.key.*.sign]
   hubIssuer: https://login.microsoftonline.com/<tenant-b>/v2.0
-
 hub:
   host: hub.b.acme.example
   oci:
     host: oci.b.acme.example
-    existingSecret: acme-oci-pull
+    existingSecret: tkeeper-registry
 
-# Every party's registry.
 oras:
-  allowedRegistries: [oci.a.acme.example, oci.b.acme.example, oci.c.acme.example]
+  allowedRegistries: [oci.a.acme.example, oci.b.acme.example]
 
 edge:
   gateway:
@@ -89,19 +79,16 @@ scheduling:
       - { key: tkeeper.org/dedicated, operator: Equal, value: "true", effect: NoSchedule }
 
 networkPolicy:
-  # Other parties' peers and Hubs.
+  # The other organization's peers and Hub.
   internal:
     from:
-      - ipBlock: { cidr: 192.0.2.10/32 }
-      - ipBlock: { cidr: 203.0.113.30/32 }
+      - ipBlock: { cidr: 198.51.100.20/32 }
   public:
     from:
-      - ipBlock: { cidr: 192.0.2.10/32 }
-      - ipBlock: { cidr: 203.0.113.30/32 }
+      - ipBlock: { cidr: 198.51.100.20/32 }
   egress:
     remotePeers:
-      - ipBlock: { cidr: 192.0.2.10/32 }
-      - ipBlock: { cidr: 203.0.113.30/32 }
+      - ipBlock: { cidr: 198.51.100.20/32 }
 
 storage:
   className: tkeeper-retain

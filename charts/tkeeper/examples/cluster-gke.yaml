@@ -16,7 +16,6 @@ createNamespaces: true
 
 cluster:
   name: acme
-  threshold: 2
   peers:
     - { id: 1, namespace: tkeeper-1 }
     - { id: 2, namespace: tkeeper-2 }

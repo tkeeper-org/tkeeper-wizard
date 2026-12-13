@@ -43,6 +43,17 @@ def call(url, token=None, body=None, form=None):
         sys.exit(f"{url}: HTTP {error.code}, {detail.get('code', detail.get('error'))}")
 
 
+def refused(url, token, body):
+    """HTTP status of a request expected to fail."""
+    req = urllib.request.Request(url, json.dumps(body).encode(), {
+        "Accept": "application/json", "Content-Type": "application/json", "Authorization": "Bearer " + token})
+    try:
+        with urllib.request.urlopen(req, context=context, timeout=90):
+            return 200
+    except urllib.error.HTTPError as error:
+        return error.code
+
+
 def provision():
     admin = call(SSO + "/realms/master" + TOKEN, form={
         "grant_type": "password", "client_id": "admin-cli", "username": "admin",
@@ -66,6 +77,17 @@ def provision():
     call(ADMIN + "/users/" + account + "/role-mappings/clients/" + keeper, admin, granted)
     secret = call(clients + "/" + machine + "/client-secret", admin)["value"]
     return {"grant_type": "client_credentials", "client_id": client, "client_secret": secret}
+
+
+def list_peers(hub):
+    """Peers as Hub sees them, once Hub reaches every one: keepers on a busy node may still be starting."""
+    for _ in range(60):
+        try:
+            return hub("system/peers")["items"]
+        except SystemExit as error:
+            print(error, file=sys.stderr)
+            time.sleep(3)
+    sys.exit("Hub could not reach every keeper")
 
 
 def wait_ready(hub):
@@ -95,7 +117,7 @@ def exercise():
     def hub(path, data=None):
         return call(HUB + "/v1/" + path, token, data)
 
-    peers = hub("system/peers")["items"]
+    peers = list_peers(hub)
     if len(peers) != params["count"]:
         sys.exit("Hub returned the wrong number of peers")
     if "pgp" in params:
@@ -106,13 +128,19 @@ def exercise():
         sign_and_verify(hub)
         return {"credentials": credentials, "shares": shares}
 
+    if params.get("limited"):
+        status = refused(HUB + "/v1/keys", token, {"keyId": "wizard-denied", "algorithm": "SECP256K1",
+                                                    "authorities": ["arbitrary"]})
+        if status != 403:
+            sys.exit(f"Keepers let a limited issuer create a key: HTTP {status}")
+
     for peer, shares in params.get("unseal", {}).items():
         for progress, share in enumerate(shares, 1):
             result = hub(f"system/unseal?peerId=demo-{peer}", {"payload64": share})
             if result["ready"] != (progress == 2):
                 sys.exit("Keeper did not enforce 2-of-3 unseal")
     sign_and_verify(hub)
-    return {}
+    return {"credentials": credentials}
 
 
 print(json.dumps(exercise()))

@@ -1,3 +1,21 @@
+{{/* Fixed setups: solo 1 of 1, cluster 2 of 3, federation 3 of 4 with organizations a (peers 1, 2) and b (peers 3, 4). */}}
+{{- define "tkeeper.shape" -}}
+{{- get (dict "solo" (dict "threshold" 1 "total" 1) "cluster" (dict "threshold" 2 "total" 3)
+  "federation" (dict "threshold" 3 "total" 4)) .Values.setup | default (dict "threshold" 0 "total" 0) | toJson -}}
+{{- end -}}
+
+{{- define "tkeeper.threshold" -}}{{ (include "tkeeper.shape" . | fromJson).threshold }}{{- end -}}
+
+{{/* Peer entries: cluster.peers, or bare ids when it is empty. */}}
+{{- define "tkeeper.peerEntries" -}}
+{{- $entries := .Values.cluster.peers -}}
+{{- if empty $entries -}}
+{{- $total := int (include "tkeeper.shape" . | fromJson).total -}}
+{{- range $index := until $total }}{{ $entries = append $entries (dict "id" (add1 $index)) }}{{ end -}}
+{{- end -}}
+{{- $entries | toJson -}}
+{{- end -}}
+
 {{/*
 Peer model shared by every template. Returns JSON: {"peers": [...], "local": [...], "remote": [...]}.
 */}}
@@ -6,13 +24,15 @@ Peer model shared by every template. Returns JSON: {"peers": [...], "local": [..
 {{- $recoveryIds := list -}}
 {{- range .Values.recoveryPeers }}{{ $recoveryIds = append $recoveryIds (int .) }}{{ end -}}
 {{- $localIds := list -}}
-{{- range .Values.localPeers }}{{ $localIds = append $localIds (int .) }}{{ end -}}
+{{- if eq .Values.setup "federation" -}}
+{{- $localIds = get (dict "a" (list 1 2) "b" (list 3 4)) (.Values.party | toString) | default (list 0) -}}
+{{- end -}}
 {{- $initiators := list -}}
 {{- range .Values.cluster.initiators }}{{ $initiators = append $initiators (int .) }}{{ end -}}
 {{- $peers := list -}}
 {{- $local := list -}}
 {{- $remote := list -}}
-{{- range .Values.cluster.peers -}}
+{{- range include "tkeeper.peerEntries" . | fromJsonArray -}}
 {{- $id := int .id -}}
 {{- $fullname := printf "%s-%d" $root.Values.cluster.name $id -}}
 {{- $namespace := .namespace | default $root.Release.Namespace -}}
@@ -42,7 +62,7 @@ Peer model shared by every template. Returns JSON: {"peers": [...], "local": [..
 {{- dict "peers" $peers "local" $local "remote" $remote | toJson -}}
 {{- end -}}
 
-{{- define "tkeeper.mono" -}}{{ eq (len .Values.cluster.peers) 1 }}{{- end -}}
+{{- define "tkeeper.mono" -}}{{ eq .Values.setup "solo" }}{{- end -}}
 
 {{/* Namespaces of the peers this release installs, unique. Returns JSON list. */}}
 {{- define "tkeeper.peerNamespaces" -}}

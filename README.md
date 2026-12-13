@@ -4,11 +4,11 @@ A Helm chart that installs TKeeper on Kubernetes: Keeper peers, Hub, and optiona
 
 ## Choose a setup
 
-| Who controls signing | Setup | Start with |
-| --- | --- | --- |
-| One operator, one copy of each key | `solo` | [solo.yaml](charts/tkeeper/examples/solo.yaml) |
-| One organization, two of three peers on separate nodes | `cluster` | [cluster-gke.yaml](charts/tkeeper/examples/cluster-gke.yaml) |
-| Independent organizations, none able to sign alone | `federation` | [party A](charts/tkeeper/examples/federation-a.yaml), [B](charts/tkeeper/examples/federation-b.yaml), [C](charts/tkeeper/examples/federation-c.yaml) |
+| Who controls signing | Setup | Signs with | Start with |
+| --- | --- | --- | --- |
+| One operator, one copy of each key | `solo` | 1 of 1 | [solo.yaml](charts/tkeeper/examples/solo.yaml) |
+| One organization, peers on separate nodes | `cluster` | 2 of 3 | [cluster-gke.yaml](charts/tkeeper/examples/cluster-gke.yaml) |
+| Two organizations with two peers each, neither able to sign alone | `federation` | 3 of 4 | [organization A](charts/tkeeper/examples/federation-a.yaml), [B](charts/tkeeper/examples/federation-b.yaml) |
 
 ## Choose an edition
 

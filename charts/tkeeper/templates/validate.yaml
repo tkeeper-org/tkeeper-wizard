@@ -1,6 +1,6 @@
 {{- $model := include "tkeeper.model" . | fromJson -}}
-{{- $total := len .Values.cluster.peers -}}
-{{- $threshold := int .Values.cluster.threshold -}}
+{{- $shape := include "tkeeper.shape" . | fromJson -}}
+{{- $total := int $shape.total -}}
 {{- $setup := .Values.setup -}}
 {{- $evaluation := .Values.evaluation -}}
 {{- $hostPattern := "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$" -}}
@@ -33,25 +33,16 @@
 {{- end -}}
 
 {{- /* --- peers and quorum */ -}}
-{{- if or (lt $total 1) (gt $total 255) -}}
-{{- fail "cluster.peers must list between 1 and 255 peers" -}}
+{{- if and .Values.cluster.peers (ne (len .Values.cluster.peers) $total) -}}
+{{- fail (printf "setup %s has %d peers: list exactly %d in cluster.peers, or leave it empty" $setup $total $total) -}}
 {{- end -}}
 {{- range $index, $peer := .Values.cluster.peers -}}
 {{- if ne (int $peer.id) (add $index 1) -}}
 {{- fail (printf "cluster.peers[%d].id must be %d: peer ids start at 1 and are consecutive" $index (add $index 1)) -}}
 {{- end -}}
 {{- end -}}
-{{- if or (lt $threshold 1) (gt $threshold $total) -}}
-{{- fail (printf "cluster.threshold must be between 1 and %d" $total) -}}
-{{- end -}}
-{{- if eq $setup "solo" -}}
-{{- if or (ne $total 1) (ne $threshold 1) -}}
-{{- fail "setup solo is 1-of-1: list exactly one peer in cluster.peers and set cluster.threshold to 1" -}}
-{{- end -}}
-{{- else -}}
-{{- if or (lt $threshold 2) (ge $threshold $total) -}}
-{{- fail (printf "setup %s needs 1 < cluster.threshold < peers, for example 2 of 3. A lost peer is recovered from threshold other peers, so threshold must stay below the peer count. Use setup solo for a single keeper" $setup) -}}
-{{- end -}}
+{{- if and (ne $setup "federation") .Values.party -}}
+{{- fail "party is only for setup federation" -}}
 {{- end -}}
 {{- range .Values.cluster.initiators -}}
 {{- if or (lt (int .) 1) (gt (int .) $total) -}}
@@ -64,11 +55,6 @@
 {{- fail "cluster.initiators must contain peer 1: it orders approver registry changes, which fail on every keeper when peer 1 cannot start them" -}}
 {{- end -}}
 
-{{- range .Values.localPeers -}}
-{{- if or (lt (int .) 1) (gt (int .) $total) -}}
-{{- fail (printf "localPeers contains %v, which is not a peer id in cluster.peers" .) -}}
-{{- end -}}
-{{- end -}}
 {{- $shamir := .Values.seal.shamir -}}
 {{- if or (lt (int $shamir.threshold) 1) (gt (int $shamir.threshold) (int $shamir.total)) (gt (int $shamir.total) 255) -}}
 {{- fail "seal.shamir needs 1 <= threshold <= total <= 255" -}}
@@ -80,24 +66,18 @@
 {{- fail "publicTls.mode must be self or secret" -}}
 {{- end -}}
 
-{{- if eq $setup "cluster" -}}
-{{- if $model.remote -}}
-{{- fail "setup cluster installs every peer in this release: leave localPeers empty. Peers split between parties are setup federation" -}}
-{{- end -}}
-{{- end -}}
-
 {{- if eq $setup "federation" -}}
-{{- if ge (len $model.local) $threshold -}}
-{{- fail (printf "setup federation: this release installs %d peers, enough to reach threshold %d inside one party. Install at most %d peers here and the rest in the other parties' clusters or accounts" (len $model.local) $threshold (sub $threshold 1)) -}}
+{{- if not (has (.Values.party | toString) (list "a" "b")) -}}
+{{- fail "setup federation needs party: a installs peers 1 and 2, b installs peers 3 and 4" -}}
 {{- end -}}
 {{- if empty .Values.bootToken.existingSecret -}}
-{{- fail "setup federation needs bootToken.existingSecret holding the token shared by every peer of every party" -}}
+{{- fail "setup federation needs bootToken.existingSecret holding the token shared by every peer of both organizations" -}}
 {{- end -}}
 {{- if empty .Values.hub.oci.existingSecret -}}
-{{- fail "setup federation needs hub.oci.existingSecret: every party's keepers read authorities from every party's Hub with the same credentials" -}}
+{{- fail "setup federation needs hub.oci.existingSecret: both organizations' keepers read authorities from both Hubs with the same credentials" -}}
 {{- end -}}
 {{- if and (not $evaluation) (empty .Values.hub.oci.host) -}}
-{{- fail "setup federation needs hub.oci.host: other parties' peers pull authorities from this Hub through a public host" -}}
+{{- fail "setup federation needs hub.oci.host: the other organization's peers pull authorities from this Hub through a public host" -}}
 {{- end -}}
 {{- end -}}
 
@@ -261,11 +241,10 @@
 {{- end -}}
 
 {{- range $peer := $model.remote -}}
-{{- $entry := index $.Values.cluster.peers (int (sub $peer.id 1)) -}}
-{{- if not (and $entry.internalUrl $entry.publicUrl) -}}
-{{- fail (printf "remote peer %d needs explicit internalUrl and publicUrl" (int $peer.id)) -}}
+{{- if not (and $peer.internalUrl $peer.publicUrl) -}}
+{{- fail (printf "peer %d belongs to the other organization: set its internalUrl and publicUrl in cluster.peers" (int $peer.id)) -}}
 {{- end -}}
-{{- if and $entry.certificate (not $entry.spkiSha256) -}}
+{{- if and $peer.certificate (not $peer.spkiSha256) -}}
 {{- fail (printf "verify and record spkiSha256 for remote peer %d" (int $peer.id)) -}}
 {{- end -}}
 {{- end -}}
@@ -289,7 +268,7 @@
 {{- end -}}
 {{- end -}}
 {{- if and $model.remote .Values.networkPolicy.enabled (empty .Values.networkPolicy.egress.remotePeers) -}}
-{{- fail "set networkPolicy.egress.remotePeers to the other parties' addresses" -}}
+{{- fail "set networkPolicy.egress.remotePeers to the other organization's addresses" -}}
 {{- end -}}
 
 {{- if or (hasKey .Values.scheduling.extraAffinity "podAntiAffinity") (and .Values.scheduling.avoidSpot (hasKey .Values.scheduling.extraAffinity "nodeAffinity")) -}}

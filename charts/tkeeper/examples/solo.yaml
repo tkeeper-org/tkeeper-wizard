@@ -5,9 +5,6 @@ edition: ai
 
 cluster:
   name: acme
-  threshold: 1
-  peers:
-    - id: 1
 
 seal:
   shamir: { total: 3, threshold: 2 }

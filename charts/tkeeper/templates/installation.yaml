@@ -16,7 +16,7 @@
 {{- end -}}
 {{- $settings := dict
   "setup" .Values.setup "evaluation" .Values.evaluation "edition" .Values.edition
-  "threshold" .Values.cluster.threshold "total" (len $model.peers) "local" $local
+  "local" $local
   "storage" (omit .Values.storage "createFor") "database" $database "seal" .Values.seal
   "hubHost" .Values.hub.host "registry" (include "tkeeper.ociAuthority" .)
   "boot" .Values.bootToken "registrySecret" .Values.hub.oci.existingSecret
