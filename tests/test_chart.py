@@ -6,6 +6,8 @@ from pathlib import Path
 
 import yaml
 
+import federation
+
 
 CHART = Path(__file__).resolve().parents[1] / "charts" / "tkeeper"
 EXAMPLES = CHART / "examples"
@@ -98,6 +100,15 @@ class ChartTest(unittest.TestCase):
             anti = spec["affinity"]["podAntiAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"][0]
             self.assertEqual(set(anti["namespaces"]), {"tkeeper-1", "tkeeper-2", "tkeeper-3"})
             self.assertIn({"key": "tkeeper.org/peer", "operator": "Exists"}, anti["labelSelector"]["matchExpressions"])
+
+    def test_federation_smoke_hosts_need_no_public_routes_or_cert_manager(self):
+        for name in federation.PARTIES:
+            with self.subTest(party=name):
+                resources = manifests("evaluation", "-n", federation.party(name), edition="digital-assets",
+                                      **federation.party_values(name))
+                self.assertIn(("Deployment", "demo-hub"), resources)
+                kinds = {kind for kind, _ in resources}
+                self.assertFalse(kinds & {"Issuer", "Certificate", "HTTPRoute", "Ingress"})
 
     def test_federated_organizations_agree_on_membership_and_limit_ingress(self):
         clusters = []

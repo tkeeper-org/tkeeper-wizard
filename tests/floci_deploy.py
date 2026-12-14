@@ -28,24 +28,28 @@ OCI_TENANCY = "ocid1.tenancy.oc1..flocilocaltenancy00000000000000000000000000000
 OCI_CLUSTERS = "/20180222/clusters"
 K3S_VERSION = "1.37.2"
 K3S_IMAGE = f"rancher/k3s:v{K3S_VERSION}-k3s1"
-OKE_K3S_IMAGE = f"tkeeper-wizard-oke-k3s:{K3S_VERSION}"
+NODE_IMAGE_KEYS = {
+    "eks": "FLOCI_SERVICES_EKS_DEFAULT_IMAGE",
+    "gke": "FLOCI_GCP_SERVICES_GKE_DEFAULT_IMAGE",
+    "aks": "FLOCI_AZ_SERVICES_AKS_DEFAULT_IMAGE",
+    "oke": "FLOCI_OCI_SERVICES_OKE_DEFAULT_IMAGE",
+}
 
 EMULATORS = {
     "eks": (
         "floci/floci:2.6.0@sha256:8e4febf54c41f18b68d7970e81143fea68ed5f50c54688fae0f23a122587a7b5",
         4566, "aws", "FLOCI_STORAGE_MODE", "FLOCI_SERVICES_EKS_DOCKER_NETWORK",
         "FLOCI_SERVICES_EKS_MOCK=false", "FLOCI_SERVICES_EKS_DEFAULT_STORAGE_CLASS=true",
-        f"FLOCI_SERVICES_EKS_DEFAULT_IMAGE={K3S_IMAGE}",
     ),
     "gke": (
         "floci/floci-gcp:0.14.0@sha256:30ebee6fd89537e7be300a2d0111549c6c8a8bae5a3284ec95397db700d1f760",
         4588, "gcp", "FLOCI_GCP_STORAGE_MODE", "FLOCI_GCP_SERVICES_GKE_DOCKER_NETWORK",
-        "FLOCI_GCP_SERVICES_GKE_MOCK=false", f"FLOCI_GCP_SERVICES_GKE_DEFAULT_IMAGE={K3S_IMAGE}",
+        "FLOCI_GCP_SERVICES_GKE_MOCK=false",
     ),
     "aks": (
         "floci/floci-az:0.18.0@sha256:2fd1b14fb921e5039c81cb4faa1ae6d8c2cb4610c32ac1defc5f3cee8a394cfe",
         4577, "az", "FLOCI_AZ_STORAGE_MODE", "FLOCI_AZ_SERVICES_DOCKER_NETWORK",
-        "FLOCI_AZ_SERVICES_AKS_MOCKED=false", f"FLOCI_AZ_SERVICES_AKS_DEFAULT_IMAGE={K3S_IMAGE}",
+        "FLOCI_AZ_SERVICES_AKS_MOCKED=false",
     ),
     "oke": (
         "floci/floci-oci:0.8.0@sha256:1f2905df3e1ee41e7c629006ea3a44be4ca952e853d14e72e5c207423c341619",
@@ -471,8 +475,8 @@ def run_self_managed(docker, args):
     command(*docker, "network", "create", network)
     try:
         command(*docker, "run", "-d", "--privileged", "--name", server, "--network", network, "--tmpfs", "/run",
-                "--tmpfs", "/var/run", "-p", "127.0.0.1::6443", K3S_IMAGE, "server", "--disable=traefik",
-                "--tls-san=127.0.0.1")
+                "--tmpfs", "/var/run", "-p", "127.0.0.1::6443", K3S_IMAGE, "server",
+                "--disable=traefik,gateway-api-crd", "--tls-san=127.0.0.1")
         wait_for("self-managed control plane", lambda: subprocess.run(
             [*docker, "exec", server, "kubectl", "get", "nodes"], capture_output=True).returncode == 0
             and worker_ready(docker, server), timeout=180)
@@ -489,18 +493,22 @@ def run_self_managed(docker, args):
         cleanup(docker, network, None)
 
 
+def node_image(docker, platform, args):
+    if args.cluster_only or (platform != "oke" and not args.hardened):
+        return K3S_IMAGE
+    target = "oke" if platform == "oke" else "gateway"
+    image = f"tkeeper-wizard-{target}-k3s:{K3S_VERSION}"
+    fixture = ROOT / "tests" / "floci"
+    command(*docker, "build", "--build-arg", f"K3S_IMAGE={K3S_IMAGE}", "--target", target, "-t", image,
+            "-f", str(fixture / "k3s.Dockerfile"), str(fixture), capture=False)
+    return image
+
+
 def run(docker, platform, args):
     if platform == SELF_MANAGED:
         return run_self_managed(docker, args)
     image, port, cloud, storage, network_key, *settings = EMULATORS[platform]
-    if platform == "oke":
-        node_image = K3S_IMAGE
-        if not args.cluster_only:
-            fixture = ROOT / "tests" / "floci"
-            command(*docker, "build", "--build-arg", f"K3S_IMAGE={K3S_IMAGE}", "-t", OKE_K3S_IMAGE,
-                    "-f", str(fixture / "oke-k3s.Dockerfile"), str(fixture), capture=False)
-            node_image = OKE_K3S_IMAGE
-        settings.append(f"FLOCI_OCI_SERVICES_OKE_DEFAULT_IMAGE={node_image}")
+    settings.append(f"{NODE_IMAGE_KEYS[platform]}={node_image(docker, platform, args)}")
 
     network = f"wizard-floci-{uuid.uuid4().hex[:12]}"
     emulator = f"{network}-emulator"

@@ -1,5 +1,11 @@
 ARG K3S_IMAGE=rancher/k3s:v1.37.2-k3s1
-FROM ${K3S_IMAGE}
+FROM ${K3S_IMAGE} AS gateway
+
+# The Wizard installs Gateway API. Skip the bundled chart before k3s starts its Helm job.
+RUN mkdir -p /var/lib/rancher/k3s/server/manifests \
+    && touch /var/lib/rancher/k3s/server/manifests/gateway-api-crd.yaml.skip
+
+FROM gateway AS oke
 
 # Floci writes its credential files with umask 077 before invoking k3s.
 # Leave the multicall aliases pointing straight to the binary.

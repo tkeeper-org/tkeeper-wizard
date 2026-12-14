@@ -81,6 +81,7 @@ def party_values(name, other_keycloak=None, identities=None):
         "bootToken": {"existingSecret": SHARED["bootToken.existingSecret"]},
         "hub": {"host": f"hub.party-{name}.test", "oci": {"existingSecret": SHARED["hub.oci.existingSecret"]}},
         "keycloak": {"enabled": True, "host": f"sso.party-{name}.test"},
+        "edge": {"tls": {"mode": "own"}},
         "auth": {"issuers": issuers(name)},
         "authority": {"arbitrary": True},
         "networkPolicy": {

@@ -12,7 +12,6 @@ from maintenance import wait_for
 
 CONTRACT = Path(__file__).resolve().parents[1] / "charts" / "tkeeper" / "operations.json"
 PLACEHOLDER = re.compile(r"\{([A-Za-z]+)\}")
-K3S_GATEWAY_API = "/var/lib/rancher/k3s/server/manifests/gateway-api-crd.yaml"
 
 CHECK = r'''
 import hashlib, http.client, json, os, socket, ssl, sys
@@ -126,23 +125,6 @@ def platform_steps(name, platform):
     return prerequisite(name)["platforms"][platform].get("steps", [])
 
 
-def remove_bundled_gateway_api(docker, node, kubectl):
-    """k3s ships Gateway API CRDs. Managed clusters do not, so the test starts without them."""
-    subprocess.run([*docker, "exec", node, "rm", "-f", K3S_GATEWAY_API], check=True)
-    wait_for("k3s Gateway API chart", lambda: subprocess.run(
-        [*kubectl, "-n", "kube-system", "get", "helmchart", "gateway-api-crd"], capture_output=True).returncode == 0,
-        timeout=180)
-    subprocess.run([*kubectl, "-n", "kube-system", "delete", "helmchart", "gateway-api-crd", "--wait=true"],
-                   check=True, timeout=180)
-    kinds = "crd,validatingadmissionpolicy,validatingadmissionpolicybinding"
-    names = subprocess.run([*kubectl, "get", kinds, "-o", "name"], capture_output=True, text=True, check=True).stdout
-    gateway = [name for name in names.split() if "gateway.networking.k8s.io" in name.split("/", 1)[1]]
-    if gateway:
-        subprocess.run([*kubectl, "delete", "--wait=false", *gateway], check=True, timeout=60)
-    wait_for("Gateway API CRDs to go away", lambda: "gateway.networking.k8s.io" not in subprocess.run(
-        [*kubectl, "get", "crd", "-o", "name"], capture_output=True, text=True, check=True).stdout, timeout=180)
-
-
 ENVOY_SERVICE = ("gateway.envoyproxy.io/owning-gateway-name=public,"
                  "gateway.envoyproxy.io/owning-gateway-namespace=gateway-system")
 
@@ -175,9 +157,17 @@ def own_certificate_steps(docker, node, helm, kubectl, hosts, steps, placeholder
         return cert.read_text()
 
 
+def check_gateway_api_absent(kubectl):
+    names = subprocess.check_output([*kubectl, "-n", "kube-system", "get", "helmchart,crd", "-o", "name"],
+                                    text=True, timeout=30)
+    bundled = [name for name in names.split() if name.endswith(("/gateway-api-crd", ".gateway.networking.k8s.io"))]
+    if bundled:
+        raise RuntimeError(f"Expected a cluster without Gateway API before installing Envoy: {bundled}")
+
+
 def install_gateway(docker, node, helm, kubectl, hosts, exposure, platform, certificate):
     """Runs the gateway steps for these answers. Returns the certificate the customer brought, if any."""
-    remove_bundled_gateway_api(docker, node, kubectl)
+    check_gateway_api_absent(kubectl)
     annotations = load_balancer_annotations(exposure, platform)
     answers = {"certificate": certificate, "exposure": exposure}
     placeholders = {"loadBalancerAnnotations": json.dumps(annotations)}
