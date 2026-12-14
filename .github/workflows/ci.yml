@@ -66,6 +66,7 @@ jobs:
           pip install --only-binary=:all: PyYAML==6.0.3
           python3 -m unittest discover -s tests -v
           helm package charts/tkeeper -d "$RUNNER_TEMP"
+          tar -xOf "$RUNNER_TEMP"/tkeeper-*.tgz tkeeper/commands.sh | cmp - charts/tkeeper/commands.sh
           helm template demo "$RUNNER_TEMP"/tkeeper-*.tgz -f charts/tkeeper/examples/evaluation.yaml > /dev/null
       - name: Check node pool commands with each cloud's CLI
         if: matrix.check == 'pools'

@@ -119,17 +119,11 @@
           "run": "helm install {release} {chart} --version {chartVersion} -n {namespace} --create-namespace -f {values}"
         },
         {
-          "run": "kubectl rollout status -n {namespace} deploy/{cluster}-hub --timeout=10m"
-        },
-        {
           "run": "kubectl wait --timeout=15m -n gateway-system certificate/{cluster}-public --for=condition=Ready",
           "when": {
             "certificate": "letsencrypt"
           },
           "note": "Let's Encrypt checks every name first. If this waits too long, kubectl describe challenges -n gateway-system says which check fails"
-        },
-        {
-          "run": "helm test {release} -n {namespace} --logs"
         }
       ],
       "verified": [
@@ -146,6 +140,10 @@
       ],
       "steps": [
         {
+          "run": "kubectl wait configmap/{cluster}-{peer}-identity -n {peerNamespace} --for=jsonpath='{.data.spki-sha256}' --timeout=5m",
+          "each": "localPeers"
+        },
+        {
           "run": "kubectl get configmap {cluster}-{peer}-identity -n {peerNamespace} -o jsonpath='{.data.tls\\.crt}'"
         },
         {
@@ -159,7 +157,8 @@
           "note": "Verify every fingerprint with the other organization over an independent channel"
         },
         {
-          "run": "helm upgrade {release} {chart} --version {chartVersion} -n {namespace} -f {values}"
+          "run": "helm upgrade {release} {chart} --version {chartVersion} -n {namespace} -f {values}",
+          "probe": "exchange"
         },
         {
           "run": "kubectl delete pod {cluster}-{peer}-0 -n {peerNamespace}",
@@ -168,6 +167,36 @@
         }
       ],
       "verified": [
+        "federation"
+      ]
+    },
+    {
+      "id": "verify-install",
+      "title": "Check Hub and Keeper peers",
+      "setups": [
+        "solo",
+        "cluster",
+        "federation"
+      ],
+      "steps": [
+        {
+          "run": "kubectl rollout status -n {namespace} deploy/{cluster}-hub --timeout=10m"
+        },
+        {
+          "run": "kubectl wait pod/{cluster}-{peer}-0 -n {peerNamespace} --for=create --timeout=2m",
+          "each": "localPeers"
+        },
+        {
+          "run": "kubectl wait pod/{cluster}-{peer}-0 -n {peerNamespace} --for=jsonpath='{.status.containerStatuses[?(@.name==\"keeper\")].started}'=true --timeout=5m",
+          "each": "localPeers"
+        },
+        {
+          "run": "helm test {release} -n {namespace} --logs"
+        }
+      ],
+      "verified": [
+        "evaluation",
+        "hardened",
         "federation"
       ]
     },
@@ -278,7 +307,10 @@
           "run": "kubectl delete pod {cluster}-{peer}-0 -n {peerNamespace}"
         },
         {
-          "run": "kubectl wait pod/{cluster}-{peer}-0 -n {peerNamespace} --for=jsonpath='{.status.containerStatuses[0].started}'=true --timeout=5m"
+          "run": "kubectl wait pod/{cluster}-{peer}-0 -n {peerNamespace} --for=create --timeout=2m"
+        },
+        {
+          "run": "kubectl wait pod/{cluster}-{peer}-0 -n {peerNamespace} --for=jsonpath='{.status.containerStatuses[?(@.name==\"keeper\")].started}'=true --timeout=5m"
         },
         {
           "hub": "System: custodians unseal the peer with its original shares"
@@ -385,7 +417,8 @@
             {
               "run": "kubectl label node {node} topology.kubernetes.io/zone={zone}",
               "each": "keeperNodes",
-              "note": "Skip when the machines already carry a zone label. Put peers in different racks or rooms"
+              "note": "Skip when the machines already carry a zone label. Put peers in different racks or rooms",
+              "probe": "ask"
             },
             {
               "run": "kubectl taint node {node} tkeeper.org/dedicated=true:NoSchedule",
@@ -400,10 +433,12 @@
         "eks": {
           "steps": [
             {
-              "run": "aws eks create-nodegroup --region {region} --cluster-name {kubernetesCluster} --nodegroup-name tkeeper-keeper --node-role {nodeRole} --subnets {subnets} --instance-types {machineType} --capacity-type ON_DEMAND --scaling-config minSize={nodes},maxSize={nodes},desiredSize={nodes} --update-config maxUnavailable=1 --labels tkeeper.org/pool=keeper --taints key=tkeeper.org/dedicated,value=true,effect=NO_SCHEDULE"
+              "run": "aws eks create-nodegroup --region {region} --cluster-name {kubernetesCluster} --nodegroup-name tkeeper-keeper --node-role {nodeRole} --subnets {subnets} --instance-types {machineType} --capacity-type ON_DEMAND --scaling-config minSize={nodes},maxSize={nodes},desiredSize={nodes} --update-config maxUnavailable=1 --labels tkeeper.org/pool=keeper --taints key=tkeeper.org/dedicated,value=true,effect=NO_SCHEDULE",
+              "probe": "pool"
             },
             {
-              "run": "aws eks wait nodegroup-active --region {region} --cluster-name {kubernetesCluster} --nodegroup-name tkeeper-keeper"
+              "run": "aws eks wait nodegroup-active --region {region} --cluster-name {kubernetesCluster} --nodegroup-name tkeeper-keeper",
+              "probe": "eks-wait"
             }
           ],
           "note": "Give one private subnet per availability zone. EKS replaces these machines only when you update the node group yourself",
@@ -414,7 +449,8 @@
         "gke": {
           "steps": [
             {
-              "run": "gcloud container node-pools create tkeeper-keeper --cluster={kubernetesCluster} --region={region} --node-locations={zones} --num-nodes=1 --machine-type={machineType} --node-labels=tkeeper.org/pool=keeper --node-taints=tkeeper.org/dedicated=true:NoSchedule"
+              "run": "gcloud container node-pools create tkeeper-keeper --cluster={kubernetesCluster} --region={region} --node-locations={zones} --num-nodes=1 --machine-type={machineType} --node-labels=tkeeper.org/pool=keeper --node-taints=tkeeper.org/dedicated=true:NoSchedule",
+              "probe": "pool"
             },
             {
               "run": "gcloud container clusters update {kubernetesCluster} --region={region} --add-maintenance-exclusion-name=tkeeper-keeper --add-maintenance-exclusion-scope=no_minor_or_node_upgrades --add-maintenance-exclusion-until-end-of-support",
@@ -430,7 +466,8 @@
         "aks": {
           "steps": [
             {
-              "run": "az aks nodepool add --resource-group {resourceGroup} --cluster-name {kubernetesCluster} --name tkeeper --mode User --priority Regular --node-count {nodes} --zones {zones} --node-vm-size {machineType} --labels tkeeper.org/pool=keeper --node-taints tkeeper.org/dedicated=true:NoSchedule"
+              "run": "az aks nodepool add --resource-group {resourceGroup} --cluster-name {kubernetesCluster} --name tkeeper --mode User --priority Regular --node-count {nodes} --zones {zones} --node-vm-size {machineType} --labels tkeeper.org/pool=keeper --node-taints tkeeper.org/dedicated=true:NoSchedule",
+              "probe": "pool"
             }
           ],
           "note": "zones: separated by spaces, for example 1 2 3. Set the cluster's node OS upgrade channel and planned maintenance to windows when custodians can unseal",
@@ -441,7 +478,8 @@
         "oke": {
           "steps": [
             {
-              "run": "oci ce node-pool create --cluster-id {clusterId} --compartment-id {compartment} --name tkeeper-keeper --kubernetes-version {kubernetesVersion} --node-shape {machineType} --node-image-id {nodeImage} --size {nodes} --placement-configs '{placements}' --initial-node-labels '[{\"key\": \"tkeeper.org/pool\", \"value\": \"keeper\"}]' --wait-for-state SUCCEEDED"
+              "run": "oci ce node-pool create --cluster-id {clusterId} --compartment-id {compartment} --name tkeeper-keeper --kubernetes-version {kubernetesVersion} --node-shape {machineType} --node-image-id {nodeImage} --size {nodes} --placement-configs '{placements}' --initial-node-labels '[{\"key\": \"tkeeper.org/pool\", \"value\": \"keeper\"}]' --wait-for-state SUCCEEDED",
+              "probe": "pool"
             },
             {
               "run": "kubectl taint nodes -l tkeeper.org/pool=keeper tkeeper.org/dedicated=true:NoSchedule --overwrite",
@@ -487,7 +525,8 @@
           "steps": [
             {
               "run": "aws eks create-addon --region {region} --cluster-name {kubernetesCluster} --addon-name aws-ebs-csi-driver --service-account-role-arn {ebsRole}",
-              "note": "Skip when kubectl get csidriver ebs.csi.aws.com finds the driver"
+              "note": "Skip when kubectl get csidriver ebs.csi.aws.com finds the driver",
+              "probe": "csidriver/ebs.csi.aws.com"
             }
           ],
           "verified": [
@@ -546,19 +585,23 @@
         {
           "run": "helm template eg oci://docker.io/envoyproxy/gateway-crds-helm --version v1.10.1 --set crds.gatewayAPI.enabled=true --set crds.gatewayAPI.channel=standard --set crds.envoyGateway.enabled=true",
           "pipe": "kubectl apply --server-side -f -",
-          "note": "Skip when the cluster already has Gateway API v1.6 or later, for example GKE with Gateway API enabled: kubectl get crd gateways.gateway.networking.k8s.io -o jsonpath='{.metadata.annotations.gateway\\.networking\\.k8s\\.io/bundle-version}'. Then add --set crds.gatewayAPI.enabled=false to keep only the Envoy Gateway CRDs"
+          "note": "The installer keeps Gateway API v1.6 or later and applies the Envoy CRDs. Check older Gateway API installations before continuing.",
+          "probe": "gateway-api"
         },
         {
-          "run": "helm install eg oci://docker.io/envoyproxy/gateway-helm --version v1.10.1 -n envoy-gateway-system --create-namespace --set crds.enabled=false"
+          "run": "helm install eg oci://docker.io/envoyproxy/gateway-helm --version v1.10.1 -n envoy-gateway-system --create-namespace --set crds.enabled=false",
+          "probe": "envoy"
         },
         {
           "run": "kubectl wait --timeout=5m -n envoy-gateway-system deployment/envoy-gateway --for=condition=Available"
         },
         {
-          "run": "kubectl create namespace gateway-system"
+          "run": "kubectl create namespace gateway-system",
+          "probe": "namespace/gateway-system"
         },
         {
           "run": "kubectl create secret tls public-tls -n gateway-system --cert={tlsCert} --key={tlsKey}",
+          "probe": "tls-files",
           "when": {
             "certificate": "own"
           }
@@ -617,7 +660,8 @@
       "steps": [
         {
           "run": "helm install cert-manager oci://quay.io/jetstack/charts/cert-manager --version v1.21.3 -n cert-manager --create-namespace --set crds.enabled=true --set config.apiVersion=controller.config.cert-manager.io/v1alpha1 --set config.kind=ControllerConfiguration --set config.gatewayAPI.enabled=true",
-          "note": "Skip when cert-manager 1.21 or later already runs with Gateway API support: kubectl get deployment -A -l app.kubernetes.io/name=cert-manager"
+          "note": "Skip when cert-manager 1.21 or later already runs with Gateway API support: kubectl get deployment -A -l app.kubernetes.io/name=cert-manager",
+          "probe": "cert-manager"
         },
         {
           "run": "kubectl wait --timeout=5m -n cert-manager deployment/cert-manager deployment/cert-manager-webhook deployment/cert-manager-cainjector --for=condition=Available"
@@ -704,7 +748,8 @@
                     },
                     {
                       "run": "aws eks create-addon --region {region} --cluster-name {kubernetesCluster} --addon-name eks-pod-identity-agent",
-                      "note": "Skip when aws eks describe-addon --region {region} --cluster-name {kubernetesCluster} --addon-name eks-pod-identity-agent finds it"
+                      "note": "Skip when aws eks describe-addon --region {region} --cluster-name {kubernetesCluster} --addon-name eks-pod-identity-agent finds it",
+                      "probe": "ask"
                     },
                     {
                       "run": "aws eks create-pod-identity-association --region {region} --cluster-name {kubernetesCluster} --namespace cert-manager --service-account cert-manager --role-arn arn:aws:iam::{awsAccount}:role/tkeeper-acme-dns"
@@ -756,7 +801,8 @@
                   "steps": [
                     {
                       "run": "az aks update --resource-group {resourceGroup} --name {kubernetesCluster} --enable-oidc-issuer --enable-workload-identity",
-                      "note": "Skip when the cluster already has both"
+                      "note": "Skip when the cluster already has both",
+                      "probe": "ask"
                     },
                     {
                       "run": "az identity create --name tkeeper-acme-dns --resource-group {resourceGroup} --query \"[clientId,principalId]\" -o tsv"
@@ -880,7 +926,8 @@
         {
           "run": "kubectl create namespace {namespace}",
           "each": "partyNamespaces",
-          "note": "Skip a namespace that exists"
+          "note": "Skip a namespace that exists",
+          "probe": "namespace/{namespace}"
         },
         {
           "run": "kubectl create secret generic tkeeper-boot -n {namespace} --from-literal=token={bootToken}",

@@ -2,6 +2,23 @@
 
 A Helm chart that installs TKeeper on Kubernetes: Keeper peers, Hub, and optionally Keycloak and PostgreSQL. People and agents reach the keys only through Hub.
 
+## Install from a deployment package
+
+You can access the interactive wizard at [https://tkeeper.org/deploy](https://tkeeper.org/deploy).
+
+Extract the ZIP from the wizard and open a terminal in that folder. Review `checklist.md` and check which cloud account you are using.
+
+```sh
+bash commands.sh check
+bash commands.sh install
+```
+
+The first command checks the tools, target cluster and chart values without installing anything. The second asks you to confirm the cluster, then runs the installation. It pauses for DNS changes and, in a federation, for the other organization's credentials and certificates.
+
+If a step fails, check what it changed before retrying. Run `bash commands.sh install` in the same folder to resume at that step. Keep the folder private. It contains your configuration and the local progress file.
+
+Use `bash commands.sh list` to see the plan. Run `bash commands.sh N` for one numbered command without advancing the installer. Optional steps, port forwards and maintenance operations always run separately.
+
 ## Choose a setup
 
 | Who controls signing | Setup | Signs with | Start with |
