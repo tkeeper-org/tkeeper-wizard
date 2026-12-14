@@ -40,9 +40,11 @@ Use `bash commands.sh list` to see the plan. Run `bash commands.sh N` for one nu
 
 You need a disposable cluster with dynamic storage. One node is enough. Use test keys only.
 
+Run these commands in an empty directory. Helm downloads the latest stable chart and installs it with the included evaluation settings.
+
 ```sh
-helm install demo oci://quay.io/tkeeper/charts/tkeeper --version 1.0.0-rc.1 -n wizard --create-namespace \
-  -f https://raw.githubusercontent.com/tkeeper-org/tkeeper-wizard/v1.0.0-rc.1/charts/tkeeper/examples/evaluation.yaml
+helm pull oci://quay.io/tkeeper/charts/tkeeper --untar
+helm install demo ./tkeeper -n wizard --create-namespace -f ./tkeeper/examples/evaluation.yaml
 kubectl rollout status -n wizard deploy/demo-hub --timeout=10m
 helm test demo -n wizard --logs
 ```

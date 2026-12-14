@@ -176,16 +176,17 @@ class OperationsContractTest(unittest.TestCase):
                     self.assertIn("{chart} --version {chartVersion} ", step["run"])
         self.assertIn(PUBLISHED, CONTRACT["placeholders"]["chart"])
 
-    def test_documented_commands_install_this_chart_version(self):
-        root = CHART.parents[1]
-        for document in ("README.md", "docs/kubernetes.md"):
-            text = (root / document).read_text()
-            with self.subTest(document=document):
-                self.assertNotRegex(text, r"(?<![\w/])charts/tkeeper -")
-                references = re.findall(re.escape(PUBLISHED) + r" --version (\S+)", text)
-                self.assertTrue(references)
-                self.assertEqual(set(references), {CHART_VERSION})
-                self.assertLessEqual(set(re.findall(r"tkeeper-wizard/v([0-9][^/]*)/", text)), {CHART_VERSION})
+    def test_readme_uses_the_latest_stable_chart_and_its_example(self):
+        text = (CHART.parents[1] / "README.md").read_text()
+        self.assertIn(f"helm pull {PUBLISHED} --untar\n", text)
+        self.assertRegex(text, r"helm install demo \./tkeeper .* -f \./tkeeper/examples/evaluation\.yaml\n")
+
+    def test_kubernetes_guide_pins_this_chart_version(self):
+        text = (CHART.parents[1] / "docs/kubernetes.md").read_text()
+        self.assertNotRegex(text, r"(?<![\w/])charts/tkeeper -")
+        references = re.findall(re.escape(PUBLISHED) + r" --version (\S+)", text)
+        self.assertEqual(set(references), {CHART_VERSION})
+        self.assertLessEqual(set(re.findall(r"tkeeper-wizard/v([0-9][^/]*)/", text)), {CHART_VERSION})
 
     def test_setups_and_verification_are_declared(self):
         setups = set(SCHEMA["properties"]["setup"]["enum"])
