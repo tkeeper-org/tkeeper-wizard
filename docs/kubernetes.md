@@ -128,7 +128,7 @@ kubectl get secret demo-keycloak-admin -n wizard -o jsonpath='{.data.password}' 
 
 1. Sign in as `admin`, create a permanent administrator with MFA and delete the temporary one.
 2. In the `tkeeper` realm, create users and assign them roles of the **tkeeper** client.
-3. Give `tkeeper.system.init` to whoever initializes peers and `tkeeper.system.unseal` to custodians. Grant everyone else only the [permissions](https://github.com/tkeeper-org/tkeeper/blob/v5.0.0-rc.1/docs/api-reference/permissions.md) they need.
+3. Give `tkeeper.system.init` to whoever initializes peers and `tkeeper.system.unseal` to custodians. Grant everyone else only the [permissions](https://github.com/tkeeper-org/tkeeper/blob/v5.0.0/docs/api-reference/permissions.md) they need.
 
 The realm is imported once. Later changes are made in Keycloak.
 
@@ -141,8 +141,8 @@ Provide PostgreSQL 18 with `pg_trgm`. Set `hub.database.url` with `sslmode=verif
 Replace the example hosts, pool labels, storage class, network ranges and issuers. For federation, do the [federation steps](#federation) instead. Use a new release name and namespace, and don't pass `--wait`: peers stay unready until you initialize them. The first command checks the values against the cluster and changes nothing.
 
 ```sh
-helm install acme oci://quay.io/tkeeper/charts/tkeeper --version 1.0.0-rc.1 -n tkeeper --create-namespace -f values.yaml --dry-run=server
-helm install acme oci://quay.io/tkeeper/charts/tkeeper --version 1.0.0-rc.1 -n tkeeper --create-namespace -f values.yaml
+helm install acme oci://quay.io/tkeeper/charts/tkeeper --version 1.0.0 -n tkeeper --create-namespace -f values.yaml --dry-run=server
+helm install acme oci://quay.io/tkeeper/charts/tkeeper --version 1.0.0 -n tkeeper --create-namespace -f values.yaml
 kubectl rollout status -n tkeeper deploy/acme-hub --timeout=10m
 kubectl wait --timeout=15m -n gateway-system certificate/acme-public --for=condition=Ready
 helm test acme -n tkeeper --logs
@@ -174,8 +174,8 @@ Before any change, confirm quorum, that custodians are available and that backup
 
 1. Preview, then apply. `--version` is the chart version you run, or the one you move to:
    ```sh
-   helm upgrade acme oci://quay.io/tkeeper/charts/tkeeper --version 1.0.0-rc.1 -n tkeeper -f values.yaml --dry-run=server
-   helm upgrade acme oci://quay.io/tkeeper/charts/tkeeper --version 1.0.0-rc.1 -n tkeeper -f values.yaml
+   helm upgrade acme oci://quay.io/tkeeper/charts/tkeeper --version 1.0.0 -n tkeeper -f values.yaml --dry-run=server
+   helm upgrade acme oci://quay.io/tkeeper/charts/tkeeper --version 1.0.0 -n tkeeper -f values.yaml
    ```
    Don't use `--force`, uninstall and reinstall, delete the namespace or run pod reloaders. The release, namespace, cluster name, peer IDs, quorum, storage, edition and hosts can't change in place.
 2. Running peers keep running after an upgrade. `helm test` lists peers on an outdated template. Replace a peer only when the change has to take effect.
@@ -183,7 +183,7 @@ Before any change, confirm quorum, that custodians are available and that backup
 4. To drain a node, cordon it and make sure a replacement node exists in the same zone first.
 5. Before a version upgrade, try it on restored copies. `helm rollback` does not undo database migrations.
 
-If a share is damaged but the peer's identity and database are intact, follow the [Keeper recovery procedure](https://github.com/tkeeper-org/tkeeper/blob/v5.0.0-rc.1/docs/deployment/backup-and-recovery.md): stop traffic, list the target and helper peers in `recoveryPeers`, upgrade and replace those pods. Afterwards clear the list, upgrade and replace them again, and check they run the normal edition before restoring traffic.
+If a share is damaged but the peer's identity and database are intact, follow the [Keeper recovery procedure](https://github.com/tkeeper-org/tkeeper/blob/v5.0.0/docs/deployment/backup-and-recovery.md): stop traffic, list the target and helper peers in `recoveryPeers`, upgrade and replace those pods. Afterwards clear the list, upgrade and replace them again, and check they run the normal edition before restoring traffic.
 
 ## Troubleshooting
 

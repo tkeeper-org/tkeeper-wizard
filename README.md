@@ -34,7 +34,9 @@ Use `bash commands.sh list` to see the plan. Run `bash commands.sh N` for one nu
 | `ai` | Agent actions, AP2 and Mastercard Verifiable Intent |
 | `digital-assets` | Bitcoin, EVM, Solana, Stellar, Tron and XRP |
 | `agentic-finance` | Agent payments and digital assets together |
-| `pki` | X.509 issuance, ECC and ML-DSA |
+| `pki` | X.509 issuance |
+
+Every edition holds ECC and ML-DSA keys.
 
 ## Try it locally
 

@@ -1,7 +1,7 @@
 {
   "placeholders": {
     "chart": "The published chart, oci://quay.io/tkeeper/charts/tkeeper, or a path to a copy of it",
-    "chartVersion": "Chart version to install or upgrade to, for example 1.0.0-rc.1",
+    "chartVersion": "Chart version to install or upgrade to, for example 1.0.0",
     "values": "The complete values file of this installation",
     "release": "Helm release name",
     "namespace": "Release namespace",

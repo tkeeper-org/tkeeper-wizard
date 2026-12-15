@@ -57,10 +57,10 @@ class ChartTest(unittest.TestCase):
                 resources = manifests(edition=edition)
                 for peer in range(1, 4):
                     keeper, = pod(resources, f"demo-{peer}")["containers"]
-                    self.assert_image(keeper, f"tkeeper/keeper-{edition}:5.0.0-rc.1")
+                    self.assert_image(keeper, f"tkeeper/keeper-{edition}:5.0.0")
                 backend, frontend, _ = pod(resources, "demo-hub", "Deployment")["containers"]
-                self.assert_image(backend, "tkeeper/hub:0.2.0-rc.2")
-                self.assert_image(frontend, "tkeeper/hub-frontend:0.2.0-rc.2")
+                self.assert_image(backend, "tkeeper/hub:0.2.0")
+                self.assert_image(frontend, "tkeeper/hub-frontend:0.2.0")
                 keycloak, = pod(resources, "demo-keycloak", "Deployment")["containers"]
                 self.assert_image(keycloak, "keycloak/keycloak:26.8.2")
 
@@ -174,7 +174,7 @@ class ChartTest(unittest.TestCase):
             self.assertEqual(workload["persistentVolumeClaimRetentionPolicy"], {"whenDeleted": "Retain", "whenScaled": "Retain"})
             self.assertEqual(maintenance["PodDisruptionBudget", name]["spec"]["minAvailable"], 1)
             keeper = pod(maintenance, name)["containers"][0]
-            self.assert_image(keeper, "tkeeper/keeper-" + ("digital-assets" if i == 2 else "recovery") + ":5.0.0-rc.1")
+            self.assert_image(keeper, "tkeeper/keeper-" + ("digital-assets" if i == 2 else "recovery") + ":5.0.0")
             config = maintenance["ConfigMap", name + "-config"]["data"]["application.conf"]
             self.assertEqual("recovery = true" in config, i != 2)
 

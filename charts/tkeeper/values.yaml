@@ -14,11 +14,11 @@ party: ""
 # Hub is reached through kubectl port-forward. Never hold real keys in it.
 evaluation: false
 
-# Product edition: selects the keeper image.
+# Product edition: selects the keeper image. Every edition holds ECC and ML-DSA keys.
 #   ai                core + mandate + AP2 and Mastercard VI payment authorities
 #   digital-assets    core + mandate + Bitcoin, EVM, Tron, XRP, Solana and Stellar authorities
 #   agentic-finance   ai + digital-assets
-#   pki               core + mandate + X.509 certificate authority, ECC and ML-DSA keys
+#   pki               core + mandate + X.509 certificate authority
 edition: ai
 
 # Local peer IDs taking part in a share recovery ceremony. Leave empty for normal operation.
@@ -219,11 +219,11 @@ hub:
   image:
     backend:
       repository: quay.io/tkeeper/hub
-      tag: "0.2.0-rc.2"
+      tag: "0.2.0"
       digest: ""
     frontend:
       repository: quay.io/tkeeper/hub-frontend
-      tag: "0.2.0-rc.2"
+      tag: "0.2.0"
       digest: ""
     pullPolicy: IfNotPresent
   # Browser origins allowed to call MCP, besides Hub itself.

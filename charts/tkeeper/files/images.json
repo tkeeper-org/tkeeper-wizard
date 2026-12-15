@@ -1,10 +1,10 @@
 {
-  "quay.io/tkeeper/keeper-ai:5.0.0-rc.1": "sha256:4671418f56e15736905bb12ca2962870de8586e20effa4c2a22b3e681ee5f512",
-  "quay.io/tkeeper/keeper-digital-assets:5.0.0-rc.1": "sha256:d63feaae3e6431c390ce30c34373990f47b9fe2876eb278ab3a948c77f18a994",
-  "quay.io/tkeeper/keeper-agentic-finance:5.0.0-rc.1": "sha256:4976d4025b72178093858423cb0bd4ff1e176abb368c5a90facbd7e3eca5c9f1",
-  "quay.io/tkeeper/keeper-pki:5.0.0-rc.1": "sha256:999bb74ebb97bf76dc9a4e537be41b9f99c3be5bea26822ec6acf206b5c7b3d4",
-  "quay.io/tkeeper/keeper-recovery:5.0.0-rc.1": "sha256:99a79dd5831cafa0ea040b3cc0e03345df75b9db0c1e8891a102e71a8395565b",
-  "quay.io/tkeeper/hub:0.2.0-rc.2": "sha256:9cc287f450658783575a3e3f1abb010c16f37c20cd4572e4b6efb8a9dc8e760a",
-  "quay.io/tkeeper/hub-frontend:0.2.0-rc.2": "sha256:26196f1c30f63d6a49682aee846003ecfc8eeff26f2433779cd8397bf79e736e",
+  "quay.io/tkeeper/keeper-ai:5.0.0": "sha256:f305215b3b61ed7d9215e27d72f991762e8a3c57e24dfc3ba0bf28eb86c2eba2",
+  "quay.io/tkeeper/keeper-digital-assets:5.0.0": "sha256:882732f0510f14fe4bcc4af06398cb5f9210c059ed7918dfa03961379ff60146",
+  "quay.io/tkeeper/keeper-agentic-finance:5.0.0": "sha256:e90f85a2685a2a7d20c58bf44acf89743900a47aa0f68552de55bea7454a41a4",
+  "quay.io/tkeeper/keeper-pki:5.0.0": "sha256:68f89e57eef4d29c4946c6ef2a8a72e3c094bd2dcd790ac5bc414197de654bc7",
+  "quay.io/tkeeper/keeper-recovery:5.0.0": "sha256:84962cb54853f039a025111a275cf6f4410917946295c843e50c31e370c7f8e9",
+  "quay.io/tkeeper/hub:0.2.0": "sha256:649589ad7ac440b838f4c27a9439bc15e8dad162dd4969b951e12c6779d5545f",
+  "quay.io/tkeeper/hub-frontend:0.2.0": "sha256:68b50b34a818acbeaebe662cf86fffa6c360928d6f0c4a0d424b69c19c70e27e",
   "quay.io/keycloak/keycloak:26.8.2": "sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43"
 }
